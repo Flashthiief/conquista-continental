@@ -4,7 +4,11 @@ import {
   UnitUpdate,
 } from "@openfront/engine-api/game/GameUpdates";
 
-export const UNIT_UPDATE_STRIDE = 22;
+// Stride grew 22 -> 40 in the naval-level round so the full
+// WarshipState reaches the client: player orders, weapon cooldown,
+// plane sortie state and the naval-level/AA/mine-plant/carrier
+// fields (offsets 22+). NaN = field absent.
+export const UNIT_UPDATE_STRIDE = 49;
 
 export const OFFSET_ID = 0;
 export const OFFSET_POS = 1;
@@ -28,6 +32,40 @@ export const OFFSET_PACKED_A = 18;
 export const OFFSET_PACKED_B = 19;
 export const OFFSET_LEVEL = 20;
 export const OFFSET_SILO_LAST_DEPARTURE = 21;
+export const OFFSET_WARSHIP_ORDERED_MOVE_TILE = 22;
+export const OFFSET_WARSHIP_ORDERED_TARGET_ID = 23;
+export const OFFSET_WARSHIP_WEAPON_READY_TICK = 24;
+// 0 = none, 1 = outbound, 2 = returning, 3 = diverting.
+export const OFFSET_WARSHIP_PLANE_STATE = 25;
+export const OFFSET_WARSHIP_CARRIER_ID = 26;
+export const OFFSET_WARSHIP_NAVAL_LEVEL = 27;
+export const OFFSET_WARSHIP_HOME_PORT_ID = 28;
+export const OFFSET_WARSHIP_REVEALED_UNTIL_TICK = 29;
+export const OFFSET_WARSHIP_AA_AMMO = 30;
+export const OFFSET_WARSHIP_AA_AMMO_MAX = 31;
+export const OFFSET_WARSHIP_AA_NEXT_RELOAD_TICK = 32;
+export const OFFSET_WARSHIP_MINE_PLANT_READY_TICK = 33;
+export const OFFSET_WARSHIP_MINE_PLANT_COST = 34;
+export const OFFSET_WARSHIP_ORDERED_PLANT_TILE = 35;
+export const OFFSET_WARSHIP_PLANES_AIRBORNE = 36;
+export const OFFSET_WARSHIP_MAX_PLANES = 37;
+export const OFFSET_WARSHIP_NEXT_PLANE_READY_TICK = 38;
+export const OFFSET_WARSHIP_TORPEDOES_PER_SALVO = 39;
+export const OFFSET_WARSHIP_NUKE_LAUNCH_READY_TICK = 40;
+// Land air force (2026-12-29): air level / home airfield / airfield
+// aircraft assigned+capacity.
+export const OFFSET_WARSHIP_AIR_LEVEL = 41;
+export const OFFSET_WARSHIP_HOME_AIRFIELD_ID = 42;
+export const OFFSET_WARSHIP_AIRCRAFT_ASSIGNED = 43;
+export const OFFSET_WARSHIP_AIRCRAFT_CAPACITY = 44;
+// Finite carrier wing (2026-12-29): planes owned now.
+export const OFFSET_WARSHIP_PLANES_IN_WING = 45;
+// Destroyer defensive-line anchor tile (2026-12-29).
+export const OFFSET_WARSHIP_DEFENSIVE_LINE_ANCHOR = 46;
+export const OFFSET_WARSHIP_ESCORT_ENABLED = 47;
+// Ordered-attack block reason code (rodada 29/12n, command-bar
+// feedback: pursuing / waiting war / shield / invalid target).
+export const OFFSET_WARSHIP_ORDERED_ATTACK_BLOCK = 48;
 
 // unitType mapping
 export const PACKED_UNIT_TYPES: readonly UnitType[] = [
@@ -47,6 +85,16 @@ export const PACKED_UNIT_TYPES: readonly UnitType[] = [
   UnitType.MIRVWarhead, // 14
   UnitType.Train, // 15
   UnitType.Factory, // 16
+  // Special naval units (fatia 6), appended so old packed ints keep meaning.
+  UnitType.Submarine, // 17
+  UnitType.Destroyer, // 18
+  UnitType.AircraftCarrier, // 19
+  UnitType.CarrierPlane, // 20
+  UnitType.NavalMine, // 21
+  // Land air force (2026-12-29), appended likewise.
+  UnitType.Airfield, // 22
+  UnitType.Fighter, // 23
+  UnitType.Bomber, // 24
 ] as const;
 
 const UNIT_TYPE_TO_INT = new Map<UnitType, number>(
@@ -354,6 +402,103 @@ export class PackedUnitUpdateDecoder {
     return Number.isNaN(v) ? undefined : v;
   }
 
+  private optionalAt(offset: number): number | undefined {
+    const v = this.buffer[this.offset + offset];
+    return v === undefined || Number.isNaN(v) ? undefined : v;
+  }
+
+  get warshipOrderedMoveTile(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_ORDERED_MOVE_TILE);
+  }
+  get warshipOrderedTargetId(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_ORDERED_TARGET_ID);
+  }
+  get warshipWeaponReadyTick(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_WEAPON_READY_TICK);
+  }
+  get warshipPlaneState(): "outbound" | "returning" | "diverting" | undefined {
+    switch (this.optionalAt(OFFSET_WARSHIP_PLANE_STATE)) {
+      case 1:
+        return "outbound";
+      case 2:
+        return "returning";
+      case 3:
+        return "diverting";
+      default:
+        return undefined;
+    }
+  }
+  get warshipCarrierId(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_CARRIER_ID);
+  }
+  get warshipNavalLevel(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_NAVAL_LEVEL);
+  }
+  get warshipHomePortId(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_HOME_PORT_ID);
+  }
+  get warshipRevealedUntilTick(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_REVEALED_UNTIL_TICK);
+  }
+  get warshipAaAmmo(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_AA_AMMO);
+  }
+  get warshipAaAmmoMax(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_AA_AMMO_MAX);
+  }
+  get warshipAaNextReloadTick(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_AA_NEXT_RELOAD_TICK);
+  }
+  get warshipMinePlantReadyTick(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_MINE_PLANT_READY_TICK);
+  }
+  get warshipMinePlantCost(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_MINE_PLANT_COST);
+  }
+  get warshipOrderedPlantTile(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_ORDERED_PLANT_TILE);
+  }
+  get warshipPlanesAirborne(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_PLANES_AIRBORNE);
+  }
+  get warshipMaxPlanes(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_MAX_PLANES);
+  }
+  get warshipNextPlaneReadyTick(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_NEXT_PLANE_READY_TICK);
+  }
+  get warshipTorpedoesPerSalvo(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_TORPEDOES_PER_SALVO);
+  }
+  get warshipNukeLaunchReadyTick(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_NUKE_LAUNCH_READY_TICK);
+  }
+  get warshipAirLevel(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_AIR_LEVEL);
+  }
+  get warshipHomeAirfieldId(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_HOME_AIRFIELD_ID);
+  }
+  get warshipAircraftAssigned(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_AIRCRAFT_ASSIGNED);
+  }
+  get warshipAircraftCapacity(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_AIRCRAFT_CAPACITY);
+  }
+  get warshipPlanesInWing(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_PLANES_IN_WING);
+  }
+  get warshipDefensiveLineAnchor(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_DEFENSIVE_LINE_ANCHOR);
+  }
+  get warshipEscortEnabled(): boolean | undefined {
+    const v = this.optionalAt(OFFSET_WARSHIP_ESCORT_ENABLED);
+    return v === undefined ? undefined : v !== 0;
+  }
+  get warshipOrderedAttackBlock(): number | undefined {
+    return this.optionalAt(OFFSET_WARSHIP_ORDERED_ATTACK_BLOCK);
+  }
+
   toUnitUpdate(): UnitUpdate {
     let warshipState;
     if (this.hasWarshipState) {
@@ -365,6 +510,33 @@ export class PackedUnitUpdateDecoder {
         lastCombatTick: this.warshipLastCombatTick,
         veterancy: this.warshipVeterancy,
         veterancyProgress: this.warshipVeterancyProgress,
+        orderedMoveTile: this.warshipOrderedMoveTile,
+        orderedTargetId: this.warshipOrderedTargetId,
+        weaponReadyTick: this.warshipWeaponReadyTick,
+        planeState: this.warshipPlaneState,
+        carrierId: this.warshipCarrierId,
+        navalLevel: this.warshipNavalLevel,
+        homePortId: this.warshipHomePortId,
+        revealedUntilTick: this.warshipRevealedUntilTick,
+        aaAmmo: this.warshipAaAmmo,
+        aaAmmoMax: this.warshipAaAmmoMax,
+        aaNextReloadTick: this.warshipAaNextReloadTick,
+        minePlantReadyTick: this.warshipMinePlantReadyTick,
+        minePlantCost: this.warshipMinePlantCost,
+        orderedPlantTile: this.warshipOrderedPlantTile,
+        planesAirborne: this.warshipPlanesAirborne,
+        maxPlanes: this.warshipMaxPlanes,
+        nextPlaneReadyTick: this.warshipNextPlaneReadyTick,
+        torpedoesPerSalvo: this.warshipTorpedoesPerSalvo,
+        nukeLaunchReadyTick: this.warshipNukeLaunchReadyTick,
+        airLevel: this.warshipAirLevel,
+        homeAirfieldId: this.warshipHomeAirfieldId,
+        aircraftAssigned: this.warshipAircraftAssigned,
+        aircraftCapacity: this.warshipAircraftCapacity,
+        planesInWing: this.warshipPlanesInWing,
+        defensiveLineAnchor: this.warshipDefensiveLineAnchor,
+        escortEnabled: this.warshipEscortEnabled,
+        orderedAttackBlock: this.warshipOrderedAttackBlock,
       };
     }
 
@@ -457,19 +629,85 @@ export function packUnitUpdates(units: UnitUpdate[]): {
       update.markedForDeletion !== false ? update.markedForDeletion : NaN;
 
     if (update.warshipState) {
+      const ws = update.warshipState;
       packedUnitUpdates[offset + OFFSET_WARSHIP_LAST_COMBAT_TICK] =
-        update.warshipState.lastCombatTick;
+        ws.lastCombatTick;
       packedUnitUpdates[offset + OFFSET_WARSHIP_PATROL_TILE] =
-        update.warshipState.patrolTile ?? NaN;
+        ws.patrolTile ?? NaN;
       packedUnitUpdates[offset + OFFSET_WARSHIP_RETREAT_PORT] =
-        update.warshipState.retreatPort ?? NaN;
+        ws.retreatPort ?? NaN;
       packedUnitUpdates[offset + OFFSET_WARSHIP_VETERANCY_PROGRESS] =
-        update.warshipState.veterancyProgress;
+        ws.veterancyProgress;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_ORDERED_MOVE_TILE] =
+        ws.orderedMoveTile ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_ORDERED_TARGET_ID] =
+        ws.orderedTargetId ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_WEAPON_READY_TICK] =
+        ws.weaponReadyTick ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_PLANE_STATE] =
+        ws.planeState === "outbound"
+          ? 1
+          : ws.planeState === "returning"
+            ? 2
+            : ws.planeState === "diverting"
+              ? 3
+              : NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_CARRIER_ID] =
+        ws.carrierId ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_NAVAL_LEVEL] =
+        ws.navalLevel ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_HOME_PORT_ID] =
+        ws.homePortId ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_REVEALED_UNTIL_TICK] =
+        ws.revealedUntilTick ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_AA_AMMO] = ws.aaAmmo ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_AA_AMMO_MAX] =
+        ws.aaAmmoMax ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_AA_NEXT_RELOAD_TICK] =
+        ws.aaNextReloadTick ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_MINE_PLANT_READY_TICK] =
+        ws.minePlantReadyTick ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_MINE_PLANT_COST] =
+        ws.minePlantCost ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_ORDERED_PLANT_TILE] =
+        ws.orderedPlantTile ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_PLANES_AIRBORNE] =
+        ws.planesAirborne ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_MAX_PLANES] =
+        ws.maxPlanes ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_NEXT_PLANE_READY_TICK] =
+        ws.nextPlaneReadyTick ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_TORPEDOES_PER_SALVO] =
+        ws.torpedoesPerSalvo ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_NUKE_LAUNCH_READY_TICK] =
+        ws.nukeLaunchReadyTick ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_AIR_LEVEL] = ws.airLevel ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_HOME_AIRFIELD_ID] =
+        ws.homeAirfieldId ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_AIRCRAFT_ASSIGNED] =
+        ws.aircraftAssigned ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_AIRCRAFT_CAPACITY] =
+        ws.aircraftCapacity ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_PLANES_IN_WING] =
+        ws.planesInWing ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_DEFENSIVE_LINE_ANCHOR] =
+        ws.defensiveLineAnchor ?? NaN;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_ESCORT_ENABLED] =
+        ws.escortEnabled === undefined ? NaN : ws.escortEnabled ? 1 : 0;
+      packedUnitUpdates[offset + OFFSET_WARSHIP_ORDERED_ATTACK_BLOCK] =
+        ws.orderedAttackBlock ?? NaN;
     } else {
       packedUnitUpdates[offset + OFFSET_WARSHIP_LAST_COMBAT_TICK] = 0;
       packedUnitUpdates[offset + OFFSET_WARSHIP_PATROL_TILE] = NaN;
       packedUnitUpdates[offset + OFFSET_WARSHIP_RETREAT_PORT] = NaN;
       packedUnitUpdates[offset + OFFSET_WARSHIP_VETERANCY_PROGRESS] = 0;
+      for (
+        let extra = OFFSET_WARSHIP_ORDERED_MOVE_TILE;
+        extra < UNIT_UPDATE_STRIDE;
+        extra++
+      ) {
+        packedUnitUpdates[offset + extra] = NaN;
+      }
     }
 
     if (update.samUpgrade) {

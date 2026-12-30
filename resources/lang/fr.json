@@ -3401,8 +3401,6 @@
     "graphics_refresh_modifier_desc": "Maintenez cette touche ainsi que {key} enfoncées pour actualiser les graphismes.",
     "ground_attack": "Attaque au sol",
     "ground_attack_desc": "Envoyez une attaque au joueur dont le pixel est sous votre curseur.",
-    "halloween_theme_desc": "Affiche le thème Halloween sur la page d'accueil.",
-    "halloween_theme_label": "Thème Halloween",
     "help_messages_desc": "Afficher des conseils et des avertissements contextuels pendant la partie, tels que des avertissements sur la limite de troupes et des conseils généraux de jeu.",
     "help_messages_label": "Messages d'aide",
     "highlight_glow_strength_label": "Force de la surbrillance",

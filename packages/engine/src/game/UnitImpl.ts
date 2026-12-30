@@ -1,6 +1,8 @@
 import { TileRef } from "@openfront/engine-api/game/GameMap";
 import {
   MessageType,
+  AirLevelAircraft,
+  NavalLevelShips,
   NukeState,
   SamLauncherState,
   TerraNullius,
@@ -67,6 +69,8 @@ export class UnitImpl implements Unit {
   // Nuke only
   private _deletionAt: number | null = null;
   private _samLauncherState: SamLauncherState | undefined;
+  // Special-weapon damage accumulated toward knocking a level off.
+  private _structureDamage: number = 0;
 
   constructor(
     private _type: UnitType,
@@ -105,6 +109,16 @@ export class UnitImpl implements Unit {
         duration: this.mg.config().samUpgradeDuration(),
       };
     }
+    if (this._type === UnitType.Airfield) {
+      // Airfield publishes assigned/capacity through warshipState.
+      this._warshipState = {
+        state: "docked",
+        patrolTile: _tile,
+        lastCombatTick: -100,
+        veterancy: 0,
+        veterancyProgress: 0,
+      };
+    }
     if ("patrolTile" in params) {
       this._warshipState = {
         state: "patrolling",
@@ -128,6 +142,13 @@ export class UnitImpl implements Unit {
       case UnitType.SAMLauncher:
       case UnitType.City:
       case UnitType.Factory:
+      case UnitType.Submarine:
+      case UnitType.Destroyer:
+      case UnitType.AircraftCarrier:
+      case UnitType.NavalMine:
+      case UnitType.Airfield:
+      case UnitType.Fighter:
+      case UnitType.Bomber:
         this.mg.stats().unitBuild(_owner, this._type);
     }
   }
@@ -201,7 +222,15 @@ export class UnitImpl implements Unit {
       missileTimerQueue: this._missileTimerQueue,
       lastDeparture:
         this._type === UnitType.MissileSilo ? this._lastDeparture : undefined,
-      level: this.level(),
+      // Naval ships report their naval level (home-port level) as
+      // their level; structures report their structure level. The
+      // internal _level of a ship stays 1 so level-weighted unit
+      // counts/costs never see the naval level.
+      level: NavalLevelShips.has(this._type)
+        ? (this._warshipState?.navalLevel ?? 1)
+        : AirLevelAircraft.has(this._type)
+          ? (this._warshipState?.airLevel ?? 1)
+          : this.level(),
       hasTrainStation: this._hasTrainStation,
       trainType: this._trainType,
       loaded: this._loaded,
@@ -264,6 +293,13 @@ export class UnitImpl implements Unit {
       case UnitType.SAMLauncher:
       case UnitType.City:
       case UnitType.Factory:
+      case UnitType.Submarine:
+      case UnitType.Destroyer:
+      case UnitType.AircraftCarrier:
+      case UnitType.NavalMine:
+      case UnitType.Airfield:
+      case UnitType.Fighter:
+      case UnitType.Bomber:
         this.mg.stats().unitCapture(newOwner, this._type);
         this.mg.stats().unitLose(this._owner, this._type);
         break;
@@ -321,6 +357,23 @@ export class UnitImpl implements Unit {
     this.mg.addUpdate(this.toUpdate());
     if (this._health === 0n) {
       this.delete(true, attacker);
+    }
+  }
+
+  structureDamage(): number {
+    return this._structureDamage;
+  }
+
+  damageStructure(points: number, attacker?: Player): void {
+    if (!this.isActive() || points <= 0) return;
+    this._structureDamage += points;
+    const perLevel = this.mg.config().structureDamagePerLevel();
+    while (this._structureDamage >= perLevel && this.isActive()) {
+      this._structureDamage -= perLevel;
+      this.decreaseLevel(attacker);
+    }
+    if (this.isActive()) {
+      this.mg.addUpdate(this.toUpdate());
     }
   }
 
@@ -397,6 +450,10 @@ export class UnitImpl implements Unit {
         case UnitType.SAMLauncher:
         case UnitType.Warship:
         case UnitType.Factory:
+        case UnitType.Submarine:
+        case UnitType.Destroyer:
+        case UnitType.AircraftCarrier:
+        case UnitType.NavalMine:
           this.mg.stats().unitDestroy(destroyer, this._type);
           this.mg.stats().unitLose(this.owner(), this._type);
           break;
@@ -407,10 +464,15 @@ export class UnitImpl implements Unit {
   private displayMessageOnDeleted(): void {
     // Only warships and transport ships are worth notifying about; everything
     // else is either visible on the map or too low-stakes to surface.
-    if (
-      this._type !== UnitType.Warship &&
-      this._type !== UnitType.TransportShip
-    ) {
+    const unitKey: Partial<Record<UnitType, string>> = {
+      [UnitType.Warship]: "unit_type.warship",
+      [UnitType.TransportShip]: "unit_type.boat",
+      [UnitType.Submarine]: "unit_type.submarine",
+      [UnitType.Destroyer]: "unit_type.destroyer",
+      [UnitType.AircraftCarrier]: "unit_type.aircraft_carrier",
+    };
+    const key = unitKey[this._type];
+    if (key === undefined) {
       return;
     }
 
@@ -419,12 +481,7 @@ export class UnitImpl implements Unit {
       MessageType.UNIT_DESTROYED,
       this.owner().id(),
       undefined,
-      {
-        unit:
-          this._type === UnitType.TransportShip
-            ? "unit_type.boat"
-            : "unit_type.warship",
-      },
+      { unit: key },
       this.id(),
     );
   }
@@ -457,20 +514,25 @@ export class UnitImpl implements Unit {
       this.markInCombat();
     }
     const merged = { ...this._warshipState, ...update };
-    if (
-      merged.state === this._warshipState.state &&
-      merged.patrolTile === this._warshipState.patrolTile &&
-      merged.retreatPort === this._warshipState.retreatPort
-    )
-      return;
-    this._warshipState = {
-      state: merged.state,
-      patrolTile: merged.patrolTile,
-      retreatPort: merged.retreatPort,
-      lastCombatTick: this._warshipState.lastCombatTick,
-      veterancy: this._warshipState.veterancy,
-      veterancyProgress: this._warshipState.veterancyProgress,
-    };
+    // lastCombatTick/veterancy are engine-owned (markInCombat /
+    // recordKill), never set through this merge.
+    merged.lastCombatTick = this._warshipState.lastCombatTick;
+    merged.veterancy = this._warshipState.veterancy;
+    merged.veterancyProgress = this._warshipState.veterancyProgress;
+    const keys = Object.keys(merged) as (keyof WarshipState)[];
+    const changed = keys.some((key) => {
+      const next = merged[key];
+      const prev = this._warshipState![key];
+      if (Array.isArray(next) && Array.isArray(prev)) {
+        return (
+          next.length !== prev.length ||
+          next.some((value, i) => value !== prev[i])
+        );
+      }
+      return next !== prev;
+    });
+    if (!changed) return;
+    this._warshipState = merged;
     this.mg.addUpdate(this.toUpdate());
   }
 
@@ -863,6 +925,37 @@ export class UnitImpl implements Unit {
             lastCombatTick: this._warshipState.lastCombatTick,
             veterancy: this._warshipState.veterancy,
             veterancyProgress: this._warshipState.veterancyProgress,
+            orderedMoveTile: this._warshipState.orderedMoveTile,
+            orderedTargetId: this._warshipState.orderedTargetId,
+            weaponReadyTick: this._warshipState.weaponReadyTick,
+            planeState: this._warshipState.planeState,
+            carrierId: this._warshipState.carrierId,
+            navalLevel: this._warshipState.navalLevel,
+            homePortId: this._warshipState.homePortId,
+            revealedUntilTick: this._warshipState.revealedUntilTick,
+            aaAmmo: this._warshipState.aaAmmo,
+            aaAmmoMax: this._warshipState.aaAmmoMax,
+            aaNextReloadTick: this._warshipState.aaNextReloadTick,
+            minePlantReadyTick: this._warshipState.minePlantReadyTick,
+            minePlantCost: this._warshipState.minePlantCost,
+            orderedPlantTile: this._warshipState.orderedPlantTile,
+            nukeLaunchReadyTick: this._warshipState.nukeLaunchReadyTick,
+            mineSweepableTick: this._warshipState.mineSweepableTick,
+            planesAirborne: this._warshipState.planesAirborne,
+            maxPlanes: this._warshipState.maxPlanes,
+            nextPlaneReadyTick: this._warshipState.nextPlaneReadyTick,
+            torpedoesPerSalvo: this._warshipState.torpedoesPerSalvo,
+            planeRearmReadyTicks:
+              this._warshipState.planeRearmReadyTicks === undefined
+                ? undefined
+                : [...this._warshipState.planeRearmReadyTicks],
+            airLevel: this._warshipState.airLevel,
+            homeAirfieldId: this._warshipState.homeAirfieldId,
+            aircraftAssigned: this._warshipState.aircraftAssigned,
+            aircraftCapacity: this._warshipState.aircraftCapacity,
+            planesInWing: this._warshipState.planesInWing,
+            defensiveLineAnchor: this._warshipState.defensiveLineAnchor,
+            orderedAttackBlock: this._warshipState.orderedAttackBlock,
           }
         : null,
       nukeState: nuke
@@ -888,6 +981,7 @@ export class UnitImpl implements Unit {
       loaded: this._loaded ?? null,
       trainType: this._trainType ?? null,
       deletionAt: this._deletionAt,
+      structureDamage: this._structureDamage,
       samLauncherState: this._samLauncherState
         ? {
             upgradeStartTick: this._samLauncherState.upgradeStartTick,
@@ -941,6 +1035,7 @@ export class UnitImpl implements Unit {
     this._loaded = s.loaded ?? undefined;
     this._trainType = s.trainType ?? undefined;
     this._deletionAt = s.deletionAt;
+    this._structureDamage = s.structureDamage;
     this._samLauncherState = s.samLauncherState
       ? { ...s.samLauncherState }
       : undefined;
@@ -949,8 +1044,10 @@ export class UnitImpl implements Unit {
 
 export const UnitSnapshot = snapshotType({
   name: "Unit",
-  version: 2,
+  version: 3,
   migrations: {
+    // v2 units predate special-weapon structure damage (fatia 6).
+    2: (d) => ({ ...d, structureDamage: 0 }),
     // v1 rebuilt a silo's departure schedule from its cooldown queue at each
     // launch; rebuild it once from the saved queue the same way.
     1: (d) => ({
@@ -984,6 +1081,42 @@ export const UnitSnapshot = snapshotType({
         lastCombatTick: zInt(),
         veterancy: zInt(),
         veterancyProgress: zInt(),
+        orderedMoveTile: zTile().optional(),
+        orderedTargetId: zInt().optional(),
+        weaponReadyTick: zInt().optional(),
+        planeState: z.enum(["outbound", "returning", "diverting"]).optional(),
+        carrierId: zInt().optional(),
+        // Optional so snapshots from before the naval-level round
+        // restore (level re-derives from the home port on tick).
+        navalLevel: zInt().optional(),
+        homePortId: zInt().optional(),
+        revealedUntilTick: zInt().optional(),
+        aaAmmo: zInt().optional(),
+        aaAmmoMax: zInt().optional(),
+        aaNextReloadTick: zInt().optional(),
+        minePlantReadyTick: zInt().optional(),
+        minePlantCost: zInt().optional(),
+        orderedPlantTile: zTile().optional(),
+        // Optional so snapshots from before the destroyer-nuke round
+        // restore (cooldown simply starts ready).
+        nukeLaunchReadyTick: zInt().optional(),
+        // Optional so snapshots from before the mine-settle round
+        // restore (mine simply starts sweepable).
+        mineSweepableTick: zInt().optional(),
+        planesAirborne: zInt().optional(),
+        maxPlanes: zInt().optional(),
+        nextPlaneReadyTick: zInt().optional(),
+        torpedoesPerSalvo: zInt().optional(),
+        planeRearmReadyTicks: z.array(zInt()).optional(),
+        airLevel: zInt().optional(),
+        homeAirfieldId: zInt().optional(),
+        aircraftAssigned: zInt().optional(),
+        aircraftCapacity: zInt().optional(),
+        planesInWing: zInt().optional(),
+        defensiveLineAnchor: zInt().optional(),
+        // Optional so snapshots from before the attack-feedback
+        // round restore (the engine recomputes it next tick).
+        orderedAttackBlock: zInt().optional(),
       })
       .nullable(),
     nukeState: z
@@ -1009,6 +1142,7 @@ export const UnitSnapshot = snapshotType({
     loaded: z.boolean().nullable(),
     trainType: z.enum(TrainType).nullable(),
     deletionAt: zInt().nullable(),
+    structureDamage: zInt(),
     samLauncherState: z
       .object({
         upgradeStartTick: zInt().optional(),

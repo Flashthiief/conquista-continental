@@ -33,6 +33,35 @@ uniform float uAltFillAlpha;       // alt-view translucent fill opacity
 in vec2 vWorldPos;
 out vec4 fragColor;
 
+// Soft territory edge: 1 in the interior, ramping down toward a side whose
+// neighbour belongs to someone else (or to nobody / off-map). The band is at
+// least ~0.35 tile so zoomed-in borders read as a smooth line instead of a
+// pixel staircase, and grows with the screen-space footprint (fwidth) so
+// zoomed-out views keep ~1px of anti-aliasing without shimmer. Neighbours
+// are only fetched on sides the fragment is actually close to.
+float edgeCoverage(uint owner, ivec2 tc) {
+  vec2 f = fract(vWorldPos);
+  float band = clamp(max(fwidth(vWorldPos.x), fwidth(vWorldPos.y)), 0.35, 1.0);
+  float cov = 1.0;
+  if (f.x < band &&
+      (tc.x == 0 ||
+       (texelFetch(uTileTex, tc + ivec2(-1, 0), 0).r & uint(OWNER_MASK)) != owner))
+    cov = min(cov, smoothstep(0.0, band, f.x));
+  if (1.0 - f.x < band &&
+      (tc.x + 1 >= int(uMapSize.x) ||
+       (texelFetch(uTileTex, tc + ivec2(1, 0), 0).r & uint(OWNER_MASK)) != owner))
+    cov = min(cov, smoothstep(0.0, band, 1.0 - f.x));
+  if (f.y < band &&
+      (tc.y == 0 ||
+       (texelFetch(uTileTex, tc + ivec2(0, -1), 0).r & uint(OWNER_MASK)) != owner))
+    cov = min(cov, smoothstep(0.0, band, f.y));
+  if (1.0 - f.y < band &&
+      (tc.y + 1 >= int(uMapSize.y) ||
+       (texelFetch(uTileTex, tc + ivec2(0, 1), 0).r & uint(OWNER_MASK)) != owner))
+    cov = min(cov, smoothstep(0.0, band, 1.0 - f.y));
+  return cov;
+}
+
 void main() {
   ivec2 tc = ivec2(floor(vWorldPos));
   if (tc.x < 0 || tc.y < 0 || tc.x >= int(uMapSize.x) || tc.y >= int(uMapSize.y))
@@ -59,7 +88,8 @@ void main() {
   // border color BorderStampPass draws in alt-view).
   if (uAltView != 0) {
     vec3 rel = texelFetch(uAffiliation, ivec2(int(owner), 0), 0).rgb;
-    fragColor = vec4(rel, uAltFillAlpha);
+    float cov = edgeCoverage(owner, tc);
+    fragColor = vec4(rel, uAltFillAlpha * mix(0.45, 1.0, cov));
     return;
   }
 
@@ -137,7 +167,10 @@ void main() {
     color.rgb = mix(vec3(luma), color.rgb, uSaturation);
   }
 
-  color.a = uTerritoryAlpha;
+  // Fade the fill toward foreign/unowned neighbours (floor of 45% so the
+  // territory never disappears at the seam; the border stamp above it
+  // carries the crisp line).
+  color.a = uTerritoryAlpha * mix(0.45, 1.0, edgeCoverage(owner, tc));
 
   fragColor = color;
 }

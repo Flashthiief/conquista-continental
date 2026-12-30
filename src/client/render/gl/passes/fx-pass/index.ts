@@ -16,7 +16,6 @@ import type {
   RendererConfig,
 } from "../../../types";
 import type { RenderSettings } from "../../RenderSettings";
-import type { SeasonalArt } from "../../SeasonalArt";
 import { GLContextLostError } from "../../utils/GlUtils";
 import { FxAttackRingPass } from "./FxAttackRingPass";
 import { nukeExplosionRadius } from "./FxSettings";
@@ -37,7 +36,6 @@ type SpritePass = Pick<
   | "spawnFxForUnit"
   | "applyRailroadDust"
   | "applyConquestEvents"
-  | "spawnAmbientFx"
   | "tick"
   | "draw"
   | "setTimeFn"
@@ -64,7 +62,6 @@ const NOOP_SPRITE_PASS: SpritePass = {
   spawnFxForUnit: noop,
   applyRailroadDust: noop,
   applyConquestEvents: noop,
-  spawnAmbientFx: noop,
   tick: noop,
   draw: noop,
   setTimeFn: noop,
@@ -119,12 +116,11 @@ export class FxPass {
     header: RendererConfig,
     settings: RenderSettings,
     private config: Config,
-    seasonal?: SeasonalArt,
   ) {
     this.mapW = header.mapWidth;
     this.settings = settings;
     this.spritePass = buildOptional(
-      () => new FxSpritePass(gl, header, settings, config, seasonal),
+      () => new FxSpritePass(gl, header, settings, config),
       NOOP_SPRITE_PASS,
     );
     this.shockwavePass = buildOptional(
@@ -177,10 +173,6 @@ export class FxPass {
 
   applyConquestEvents(events: ConquestFx[]): void {
     this.spritePass.applyConquestEvents(events);
-  }
-
-  spawnAmbientFx(tileRef: number): void {
-    this.spritePass.spawnAmbientFx(tileRef);
   }
 
   updateAttackRings(rings: AttackRingInput[]): void {

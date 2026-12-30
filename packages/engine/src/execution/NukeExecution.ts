@@ -244,6 +244,25 @@ export class NukeExecution implements Execution {
 
   tick(ticks: number): void {
     if (this.nuke === null) {
+      // Strong diplomacy: shield blocks, first strike declares war and
+      // waits out the warning, surprise nuke on an ally is betrayal
+      // (reputation cost via the alliance break below). No gold is
+      // charged for a blocked launch (buildUnit has not run yet).
+      if (!this.freeLaunch && this.nukeType !== UnitType.MIRVWarhead) {
+        const target = this.mg.owner(this.dst);
+        if (target.isPlayer() && target !== this.player) {
+          const attempt = this.mg.attemptDiplomaticAttack(this.player, target);
+          if (attempt !== "allowed" && attempt !== "betrayal") {
+            this.mg.addUpdate({
+              type: GameUpdateType.NukeLaunchBlocked,
+              playerID: this.player.smallID(),
+              tile: this.dst,
+            });
+            this.active = false;
+            return;
+          }
+        }
+      }
       const spawn = this.freeLaunch
         ? this.freeLaunchTile()
         : this.player.canBuild(this.nukeType, this.dst);
@@ -524,7 +543,13 @@ export class NukeExecution implements Execution {
         type === UnitType.HydrogenBomb ||
         type === UnitType.MIRVWarhead ||
         type === UnitType.MIRV ||
-        type === UnitType.SAMMissile
+        type === UnitType.SAMMissile ||
+        // Submarine immunity (rodada 29/12): only a destroyer
+        // torpedo or another submarine can damage a submarine, so
+        // a nuke/MIRV detonation — even point-blank in the sea —
+        // never sinks one. (This sweep is also the MIRV warhead
+        // path: warheads detonate through NukeExecution.)
+        type === UnitType.Submarine
       ) {
         continue;
       }

@@ -13,22 +13,30 @@ import { AllianceRequestExecution } from "./alliance/AllianceRequestExecution";
 import { BreakAllianceExecution } from "./alliance/BreakAllianceExecution";
 import { AttackExecution } from "./AttackExecution";
 import { BoatRetreatExecution } from "./BoatRetreatExecution";
+import { BuildCarrierPlaneExecution } from "./BuildCarrierPlaneExecution";
 import { ConstructionExecution } from "./ConstructionExecution";
 import { CrowdControlExecution } from "./CrowdControlExecution";
+import { EscortToggleExecution } from "./AirForceExecution";
+import { DefensiveLineExecution } from "./DefensiveLineExecution";
 import { DeleteUnitExecution } from "./DeleteUnitExecution";
+import { DestroyerNukeExecution } from "./DestroyerNukeExecution";
+import { DiplomacyExecution } from "./diplomacy/DiplomacyExecution";
 import { DonateGoldExecution } from "./DonateGoldExecution";
 import { DonateTroopsExecution } from "./DonateTroopExecution";
 import { EmbargoAllExecution } from "./EmbargoAllExecution";
 import { EmbargoExecution } from "./EmbargoExecution";
 import { EmojiExecution } from "./EmojiExecution";
+import { GeneralExecution } from "./general/GeneralExecution";
 import { MarkDisconnectedExecution } from "./MarkDisconnectedExecution";
 import { MoveWarshipExecution } from "./MoveWarshipExecution";
 import { NationExecution } from "./NationExecution";
 import { NoOpExecution } from "./NoOpExecution";
 import { PauseExecution } from "./PauseExecution";
+import { PlantMineExecution } from "./PlantMineExecution";
 import { QuickChatExecution } from "./QuickChatExecution";
 import { RetreatExecution } from "./RetreatExecution";
 import { SpawnExecution } from "./SpawnExecution";
+import { SpecialAttackExecution } from "./SpecialAttackExecution";
 import { TargetPlayerExecution } from "./TargetPlayerExecution";
 import { TransportShipExecution } from "./TransportShipExecution";
 import { TribeSpawner } from "./TribeSpawner";
@@ -81,6 +89,22 @@ export class Executor {
         return new BoatRetreatExecution(player, intent.unitID);
       case "move_warship":
         return new MoveWarshipExecution(player, intent.unitIds, intent.tile);
+      case "special_attack":
+        return new SpecialAttackExecution(
+          player,
+          intent.unitId,
+          intent.targetUnitId,
+        );
+      case "plant_mine":
+        return new PlantMineExecution(player, intent.unitId, intent.tile);
+      case "build_carrier_plane":
+        return new BuildCarrierPlaneExecution(player, intent.unitId);
+      case "defensive_line":
+        return new DefensiveLineExecution(player, intent.unitId);
+      case "escort_toggle":
+        return new EscortToggleExecution(player, intent.unitId);
+      case "destroyer_nuke":
+        return new DestroyerNukeExecution(player, intent.unitId, intent.tile);
       case "spawn":
         // fromIntent: this one came off the wire, so it is subject to the
         // spawn-phase gate that internal spawns are not.
@@ -98,6 +122,38 @@ export class Executor {
         return new AllianceRejectExecution(intent.requestor, player);
       case "breakAlliance":
         return new BreakAllianceExecution(player, intent.recipient);
+      case "declareWar":
+        return new DiplomacyExecution("declareWar", player, intent.recipient);
+      case "proposePeace":
+        return new DiplomacyExecution("proposePeace", player, intent.recipient);
+      case "acceptPeace":
+        return new DiplomacyExecution("acceptPeace", player, intent.proposer);
+      case "rejectPeace":
+        return new DiplomacyExecution("rejectPeace", player, intent.proposer);
+      case "proposeTreaty":
+        return new DiplomacyExecution(
+          "proposeTreaty",
+          player,
+          intent.recipient,
+        );
+      case "acceptTreaty":
+        return new DiplomacyExecution("acceptTreaty", player, intent.proposer);
+      case "rejectTreaty":
+        return new DiplomacyExecution("rejectTreaty", player, intent.proposer);
+      case "issueUltimatum":
+        return new DiplomacyExecution(
+          "issueUltimatum",
+          player,
+          intent.recipient,
+        );
+      case "acceptUltimatum":
+        return new DiplomacyExecution("acceptUltimatum", player, intent.issuer);
+      case "rejectUltimatum":
+        return new DiplomacyExecution("rejectUltimatum", player, intent.issuer);
+      case "chooseGeneralClass":
+        return new GeneralExecution(player, intent.generalClass, null);
+      case "chooseGeneralTalent":
+        return new GeneralExecution(player, null, intent.talent);
       case "targetPlayer":
         return new TargetPlayerExecution(player, intent.target);
       case "emoji":

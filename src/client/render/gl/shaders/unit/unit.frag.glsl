@@ -3,6 +3,7 @@ precision highp float;
 
 uniform sampler2D uPalette;
 uniform sampler2D uAtlas;
+uniform sampler2D uSpecialAtlas; // 6×37px cells: submarine, destroyer, carrier, plane, fighter, bomber
 uniform sampler2D uAffiliation;   // 256×2 RGBA8 — row 1 = unit affiliation
 uniform sampler2D uEffect;        // RGBA32F — shared effect palette, keyed by
                                   //   ownerID. The warship block starts at row
@@ -23,7 +24,6 @@ uniform vec3  uHBombGlowColor;
 uniform float uHBombGlowStrength;
 uniform float uHBombGlowInner;
 uniform float uUntargetableAlpha;
-uniform int   uPaintedArt;        // 1 = seasonal atlas, whose bombs keep their own colors
 
 in vec2  vQuadPos;
 in vec2  vCellUV;
@@ -43,6 +43,7 @@ const float FLAG_TRADE_FRIENDLY = 3.0;
 const float FLAG_RETREATING     = 4.0;
 const float FLAG_FLICKER_UNTARGETABLE = 5.0; // nuke out of SAM range — dimmed
 const float FLAG_TRADE_SELF     = 6.0;
+const float FLAG_STEALTH_DIM    = 7.0; // own/allied camouflaged submarine
 
 // Flicker hot colors: red → orange → yellow → white
 const vec3 FLICKER_COLORS[4] = vec3[4](
@@ -99,7 +100,9 @@ void main() {
   // Untargetable nukes render translucent so players know SAMs can't hit them
   float alphaMul = abs(vFlags - FLAG_FLICKER_UNTARGETABLE) < 0.1
     ? uUntargetableAlpha
-    : 1.0;
+    : abs(vFlags - FLAG_STEALTH_DIM) < 0.1
+      ? 0.7 // camouflaged own/allied submarine: slightly transparent
+      : 1.0;
 
   // The sprite lives in the central cell-space region [0,1]; for the enlarged
   // hydrogen-bomb quad, anything outside that range is glow-only margin.
@@ -107,9 +110,26 @@ void main() {
   bool inSprite = vCellUV.x >= 0.0 && vCellUV.x <= 1.0 &&
                   vCellUV.y >= 0.0 && vCellUV.y <= 1.0;
   if (inSprite) {
-    vec2 atlasUV = vec2((vAtlasCol + vCellUV.x) / float(ATLAS_COLS), vCellUV.y);
-    texel = texture(uAtlas, atlasUV);
+    // Cols SPECIAL_FIRST_COL.. (mine excepted) sample the special atlas
+    // (detailed 31px sprites); every other col the 13px atlas. The mine
+    // keeps its small 13px sprite, so cols past it (fighter, bomber)
+    // shift one cell back: cell = col - SPECIAL_FIRST_COL, minus 1
+    // once past the mine column.
+    if (vAtlasCol > float(SPECIAL_FIRST_COL) - 0.5 &&
+        abs(vAtlasCol - float(NAVAL_MINE_COL)) > 0.5) {
+      float cell = vAtlasCol - float(SPECIAL_FIRST_COL) -
+        step(float(NAVAL_MINE_COL) + 0.5, vAtlasCol);
+      vec2 uv = vec2((cell + vCellUV.x) / 6.0, vCellUV.y);
+      texel = texture(uSpecialAtlas, uv);
+    } else {
+      vec2 atlasUV = vec2((vAtlasCol + vCellUV.x) / float(ATLAS_COLS), vCellUV.y);
+      texel = texture(uAtlas, atlasUV);
+    }
   }
+
+  // No owner ring around special units (Matheus, 2026-12-29): the
+  // sprite bands already carry the owner color (180 territory /
+  // 70 border), so ownership reads from the unit itself.
 
   // Outside the sprite: render the steady soft glow under the hydrogen bomb,
   // otherwise discard. Glow is suppressed in alt (affiliation) view.
@@ -139,18 +159,6 @@ void main() {
     return;
   }
 
-  // Seasonal bombs: colored and white pixels are drawn as painted. The band
-  // greys (180/130/70) fall through and flicker like a normal bomb.
-  if (uPaintedArt != 0 && vAtlasCol > float(BOMB_FIRST_COL) - 0.1 &&
-      vAtlasCol < float(BOMB_LAST_COL) + 0.1) {
-    float hi = max(texel.r, max(texel.g, texel.b));
-    float lo = min(texel.r, min(texel.g, texel.b));
-    if (hi - lo > 0.02 || lo > 0.9) {
-      fragColor = vec4(texel.rgb, texel.a * alphaMul);
-      return;
-    }
-  }
-
   // Player color lookup from palette
   float u = (vOwnerID + 0.5) / float(PALETTE_SIZE);
   vec3 territoryColor = texture(uPalette, vec2(u, 0.25)).rgb;
@@ -169,8 +177,10 @@ void main() {
     }
   }
 
-  // train cosmetic: the train sprites (engine, carriage, loaded carriage) are
-  // the last three atlas columns. The engine is drawn entirely in the border
+  // train cosmetic: the train sprites (engine, carriage, loaded carriage)
+  // are atlas columns TRAIN_FIRST_COL..TRAIN_LAST_COL (special naval units
+  // follow them and must not take the train effect). The engine is drawn
+  // entirely in the border
   // band and the carriages are a border-band frame around a territory-band
   // fill, so recolor both bands — the border band darkened — to keep that
   // engine/frame/fill structure while the whole train takes the effect.
@@ -178,7 +188,8 @@ void main() {
   // 5×5 train sprites fill only the middle of the 13-tile unit cell, so an
   // icon-space gradient would show a sliver of the palette per car, whereas a
   // world-space one runs along the whole train.
-  if (vAtlasCol > float(TRAIN_FIRST_COL) - 0.1) {
+  if (vAtlasCol > float(TRAIN_FIRST_COL) - 0.1 &&
+      vAtlasCol < float(TRAIN_LAST_COL) + 0.1) {
     vec3 effectRGB;
     float diag = vWorldPos.x + vWorldPos.y;
     if (spriteEffectColor(TRAIN_EFFECT_ROW_BASE, int(vOwnerID + 0.5), diag, false, effectRGB)) {

@@ -28,8 +28,15 @@ import { TooltipItem } from "./RadialMenu";
 
 import { EventBus } from "@openfront/shared/EventBus";
 import {
+  findSpecialTarget,
+  isLandAircraft,
+} from "../../controllers/SpecialUnitCommands";
+import { UnitSelectionEvent } from "../../InputHandler";
+import {
   BuildUnitIntentEvent,
+  MoveWarshipIntentEvent,
   SendUpgradeStructureIntentEvent,
+  SpecialAttackIntentEvent,
 } from "../../Transport";
 const allianceIcon = assetUrl("images/AllianceIconWhite.svg");
 const boatIcon = assetUrl("images/BoatIconWhite.svg");
@@ -733,6 +740,24 @@ const boatMenuElement: MenuElement = {
 
 export const centerButtonElement: CenterButtonElement = {
   disabled: (params: MenuElementParams): boolean => {
+    // A selected special unit (sub/destroyer/carrier/fighter/bomber)
+    // makes the centre sword order it instead: attack the valid enemy
+    // near the clicked tile, or move/patrol there (water for ships,
+    // any tile for land aircraft). Without this the sword was always
+    // disabled on water — where specials live — and clicking it did
+    // nothing (feedback 2026-12-28).
+    if (params.uiState?.selectedSpecialUnitId != null) {
+      const attacker = params.game.unit(params.uiState.selectedSpecialUnitId);
+      if (attacker && isLandAircraft(attacker.type())) return false;
+      return (
+        findSpecialTarget(
+          params.game,
+          params.myPlayer,
+          params.tile,
+          attacker?.type(),
+        ) === null && !params.game.isWater(params.tile)
+      );
+    }
     const tileOwner = params.game.owner(params.tile);
     const isLand = params.game.isLand(params.tile);
     if (!isLand) {
@@ -755,6 +780,36 @@ export const centerButtonElement: CenterButtonElement = {
     return !params.playerActions.canAttack;
   },
   action: (params: MenuElementParams) => {
+    const specialUnitId = params.uiState?.selectedSpecialUnitId;
+    if (specialUnitId != null) {
+      const attacker = params.game.unit(specialUnitId);
+      const target = findSpecialTarget(
+        params.game,
+        params.myPlayer,
+        params.tile,
+        attacker?.type(),
+      );
+      if (target) {
+        params.eventBus.emit(
+          new SpecialAttackIntentEvent(specialUnitId, target.id()),
+        );
+        // Keep the special selected (29/12n): its command bar
+        // shows perseguindo/aguardando guerra/escudo instead of
+        // vanishing with the order.
+        params.closeMenu();
+        return;
+      } else if (
+        params.game.isWater(params.tile) ||
+        (attacker && isLandAircraft(attacker.type()))
+      ) {
+        params.eventBus.emit(
+          new MoveWarshipIntentEvent([specialUnitId], params.tile),
+        );
+      }
+      params.eventBus.emit(new UnitSelectionEvent(null, false));
+      params.closeMenu();
+      return;
+    }
     if (params.game.inSpawnPhase()) {
       params.playerActionHandler.handleSpawn(params.tile);
     } else {

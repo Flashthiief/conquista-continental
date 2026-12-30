@@ -1,0 +1,35 @@
+# Caddy = HTTPS automático (Let's Encrypt) + proxy para master/workers.
+# DOMAIN vem de /etc/jogo/env via systemd (EnvironmentFile do caddy.service
+# precisa apontar para o mesmo arquivo; o provision.sh ajusta isso).
+# Rotas espelham o nginx.conf do upstream para NUM_WORKERS=2:
+#   /w0/* -> worker 0 (3001), /w1/* -> worker 1 (3002), resto -> master (3000)
+# WebSocket: o reverse_proxy do Caddy faz o upgrade sozinho.
+
+{$DOMAIN} {
+	encode gzip
+
+	# Criar jogo privado: qualquer worker serve (o ID nasce dono dele).
+	handle /api/create_game {
+		reverse_proxy 127.0.0.1:3001 127.0.0.1:3002 {
+			lb_policy random
+		}
+	}
+
+	handle_path /w0/* {
+		reverse_proxy 127.0.0.1:3001
+	}
+	handle_path /w1/* {
+		reverse_proxy 127.0.0.1:3002
+	}
+
+	# Master: página, assets estáticos, /api/health, lobbies públicos.
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}
+
+# Mini-API própria (auth de visitante, join_verify, JWKS...).
+api.{$DOMAIN} {
+	encode gzip
+	reverse_proxy 127.0.0.1:8787
+}

@@ -152,8 +152,47 @@ export class PortExecution implements Execution {
       if (!tooClose && this.port!.owner().isFriendly(otherPort.owner())) {
         multiplier++;
       }
-      return { port: otherPort, weight: otherPort.level() * multiplier };
+      let weight = otherPort.level() * multiplier;
+      // Blockade avoidance (29/12j, minimum viable): a route whose
+      // straight line crosses an enemy defensive-line destroyer
+      // (war active) risks capture, so its weight drops to a
+      // quarter — bots prefer an unblocked port when one exists.
+      if (this.routeCrossesBlockade(otherPort)) {
+        weight = Math.max(1, Math.floor(weight / 4));
+      }
+      return { port: otherPort, weight };
     });
+  }
+
+  /** Sampled straight-line check for an enemy blockade destroyer. */
+  private routeCrossesBlockade(dst: Unit): boolean {
+    const owner = this.port!.owner();
+    const x0 = this.mg.x(this.port!.tile());
+    const y0 = this.mg.y(this.port!.tile());
+    const x1 = this.mg.x(dst.tile());
+    const y1 = this.mg.y(dst.tile());
+    const steps = Math.max(1, Math.floor(Math.hypot(x1 - x0, y1 - y0) / 30));
+    for (let i = 1; i < steps; i++) {
+      const x = Math.round(x0 + ((x1 - x0) * i) / steps);
+      const y = Math.round(y0 + ((y1 - y0) * i) / steps);
+      if (!this.mg.isValidCoord(x, y)) continue;
+      for (const { unit } of this.mg.nearbyUnits(
+        this.mg.ref(x, y),
+        60,
+        [UnitType.Destroyer],
+      )) {
+        if (
+          unit.isActive() &&
+          unit.warshipState().defensiveLineAnchor !== undefined &&
+          !owner.isFriendly(unit.owner()) &&
+          this.mg.treatyState(owner, unit.owner()) === null &&
+          this.mg.isWarActive(owner, unit.owner())
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   pickTradingPort(ports: WeightedPort[]): Unit | null {

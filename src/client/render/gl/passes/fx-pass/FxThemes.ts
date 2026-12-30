@@ -1,9 +1,8 @@
 import fxAtlasMeta from "resources/atlases/fx-atlas-meta.json";
 
 /**
- * What FxSpritePass draws with: an atlas and the tables that go with it.
- * Every theme has the same rows in the same order, so an effect's type index
- * means the same event whichever theme is loaded.
+ * What FxSpritePass draws with: the fx atlas and the tables that go with it.
+ * An effect's type index is its atlas row.
  */
 export interface FxTheme {
   /** Path under resources/. */
@@ -13,12 +12,6 @@ export interface FxTheme {
   sprites: readonly FxTypeConfig[];
   /** Sprites scattered around a nuke's landing point. */
   debris: readonly { type: number; radiusFactor: number; density: number }[];
-  /** Debris plays its animation once, instead of lasting debrisLifetimeMs. */
-  debrisPlaysOnce: boolean;
-  /** Tiles to raise the conquest sprite by, to clear the gold text below it. */
-  conquestRaise: number;
-  /** Sprites for ambient effects, which play now and then around the map. */
-  ambient?: readonly number[];
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +128,4 @@ export const NORMAL_FX: FxTheme = {
     { type: FX_MINI_BIG_SMOKE, radiusFactor: 0.9, density: 1 / 70 },
     { type: FX_MINI_SMOKE_FIRE, radiusFactor: 0.9, density: 1 / 70 },
   ],
-  debrisPlaysOnce: false,
-  conquestRaise: 0,
 };

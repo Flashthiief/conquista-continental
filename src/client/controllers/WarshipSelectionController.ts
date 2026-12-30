@@ -1,5 +1,12 @@
 import { TileRef } from "@openfront/engine-api/game/GameMap";
-import { Cell, UnitType } from "@openfront/engine-api/game/GameTypes";
+import {
+  Cell,
+  destroyerNukeCooldownTicks,
+  PatrolShips,
+  UnitType,
+} from "@openfront/engine-api/game/GameTypes";
+import { renderNumber } from "@openfront/engine-lib/Format";
+import { assetUrl } from "@openfront/shared/AssetUrls";
 import { EventBus } from "@openfront/shared/EventBus";
 import { Controller } from "../Controller";
 import {
@@ -15,10 +22,46 @@ import {
 } from "../InputHandler";
 import { MapRenderer } from "../render/gl";
 import { TransformHandler } from "../TransformHandler";
-import { MoveWarshipIntentEvent } from "../Transport";
+import {
+  BuildCarrierPlaneIntentEvent,
+  DefensiveLineIntentEvent,
+  EscortToggleIntentEvent,
+  DestroyerNukeIntentEvent,
+  MoveWarshipIntentEvent,
+  PlantMineIntentEvent,
+  SpecialAttackIntentEvent,
+} from "../Transport";
+import type { UIState } from "../UIState";
+import { translateText } from "../Utils";
 import { GameView, UnitView } from "../view";
+import {
+  attackOrderStatus,
+  buildPlaneButtonState,
+  destroyerNukeButtonState,
+  destroyerNukeTargetCheck,
+  findSpecialTarget,
+  isLandAircraft,
+  isSpecialCommandUnit,
+  plantMineButtonState,
+  resolveSpecialClick,
+  specialTargetRadius,
+  specialUnitStatus,
+  type SpecialCommandMode,
+} from "./SpecialUnitCommands";
 
 const WARSHIP_SELECTION_RADIUS = 10;
+/** Land clicks are the main attack gesture, so selecting a parked
+ *  fighter/bomber by clicking near it uses a tighter radius than
+ *  ships on water (where no land attack competes for the click). */
+const AIRCRAFT_LAND_SELECTION_RADIUS = 5;
+/** Everything click/box/select-all can pick: patrol ships (warship +
+ *  special ships) and the land aircraft, which take the same
+ *  move_warship / special_attack orders. */
+const SELECTABLE_UNIT_TYPES: readonly UnitType[] = [
+  ...PatrolShips.types,
+  UnitType.Fighter,
+  UnitType.Bomber,
+];
 
 /**
  * Controller for warship selection state + click handling.
@@ -43,20 +86,52 @@ export class WarshipSelectionController implements Controller {
   // overlay positioned via inline style.
   private dragRectEl: HTMLDivElement | null = null;
 
+  // Armed command mode from the on-screen command bar (sword = attack).
+  // Null = the original direct flow (click enemy to attack, water to move).
+  private commandMode: SpecialCommandMode | null = null;
+  private commandBarEl: HTMLDivElement | null = null;
+  private commandBarSignature = "";
+  // Destroyer atomic launch (29/12): refusal reason shown in the
+  // hint line while aim mode stays armed, the locally confirmed
+  // cooldown per destroyer (until nukeLaunchReadyTick is packed
+  // for the client), and the launch awaiting visual confirmation.
+  private nukeRefusal: string | null = null;
+  // Attack-mode click with no valid target (29/12n): refusal hint
+  // while the mode stays armed; the click never becomes a move.
+  private attackRefusal: string | null = null;
+  private nukeLocalReadyTick = new Map<number, number>();
+  private pendingNukeLaunch: {
+    unitId: number;
+    tile: TileRef;
+    deadlineTick: number;
+    knownBombIds: Set<number>;
+  } | null = null;
+
   constructor(
     private game: GameView,
     private eventBus: EventBus,
     private transformHandler: TransformHandler,
     private view: MapRenderer,
+    private uiState?: UIState,
   ) {}
 
   tick() {
+    this.confirmPendingNukeLaunch();
     // Prune any destroyed warships from the multi-selection so callers
     // (move-warship intent) don't try to act on dead units. The WebGL
     // SelectionBoxPass also drops them automatically.
     this.multiSelectedWarships = this.multiSelectedWarships.filter((u) =>
       u.isActive(),
     );
+    if (this.selectedUnit && !this.selectedUnit.isActive()) {
+      this.commandMode = null;
+      this.updateCommandBar();
+    } else if (this.selectedUnit) {
+      // Cooldown/cost/AA/planes change while selected; redraw only when
+      // what the bar shows actually changed (second granularity), so a
+      // click in flight never lands on a replaced button.
+      this.updateCommandBar();
+    }
   }
 
   init() {
@@ -78,6 +153,14 @@ export class WarshipSelectionController implements Controller {
       this.onSelectionBoxComplete(e),
     );
     this.eventBus.on(SelectAllWarshipsEvent, () => this.onSelectAllWarships());
+    // Esc / right-click disarms an armed command mode (the unit stays
+    // selected; the radial menu still opens on right-click as before).
+    this.eventBus.on(ContextMenuEvent, () => this.setCommandMode(null));
+    if (typeof document !== "undefined") {
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") this.setCommandMode(null);
+      });
+    }
   }
 
   /**
@@ -139,17 +222,25 @@ export class WarshipSelectionController implements Controller {
   /**
    * Find player-owned warships near the given cell, sorted by distance.
    */
-  private findWarshipsNearCell(clickRef: TileRef): UnitView[] {
+  private findWarshipsNearCell(
+    clickRef: TileRef,
+    radius = Math.max(
+      WARSHIP_SELECTION_RADIUS,
+      // ~18 screen px of slack at any zoom: on a big map zoomed out
+      // 10 tiles is a few pixels and clicks on a ship missed it
+      // entirely, so no selection and no move order (29/12).
+      Math.ceil(18 / Math.max(this.transformHandler.scale, 0.05)),
+    ),
+  ): UnitView[] {
     const myPlayer = this.game.myPlayer();
     if (!myPlayer) return [];
     return this.game
-      .units(UnitType.Warship)
+      .units(...SELECTABLE_UNIT_TYPES)
       .filter(
         (unit) =>
           unit.isActive() &&
           unit.owner() === myPlayer &&
-          this.game.manhattanDist(unit.tile(), clickRef) <=
-            WARSHIP_SELECTION_RADIUS,
+          this.game.manhattanDist(unit.tile(), clickRef) <= radius,
       )
       .sort(
         (a, b) =>
@@ -158,11 +249,28 @@ export class WarshipSelectionController implements Controller {
       );
   }
 
+  private findEnemyTargetNearCell(clickRef: TileRef): UnitView | null {
+    const myPlayer = this.game.myPlayer();
+    if (!myPlayer) return null;
+    // Screen-px slack like selection (29/12n): zoomed out, a click
+    // on the enemy sprite is many tiles from its tile.
+    return findSpecialTarget(
+      this.game,
+      myPlayer,
+      clickRef,
+      this.selectedUnit?.type(),
+      specialTargetRadius(this.transformHandler.scale),
+    );
+  }
+
   /**
    * Resolve a left-click in the world:
-   *  - multi-selected warships present + clicked water → move them all
-   *  - single selected warship + clicked water → move it, then deselect
-   *  - otherwise → if there's a nearby warship, select the closest one
+   *  - multi-selected units present + clicked water (or any tile when
+   *    the whole selection is land aircraft) → move them all
+   *  - single selected unit + clicked water/any tile for aircraft
+   *    → move it, then deselect
+   *  - otherwise → if there's a nearby own unit, select the closest
+   *    one (tight radius on land, where clicks also mean attack)
    */
   private onMouseUp(
     event: MouseUpEvent,
@@ -177,7 +285,88 @@ export class WarshipSelectionController implements Controller {
       if (!this.game.isValidCoord(cell.x, cell.y)) return;
       clickRef = this.game.ref(cell.x, cell.y);
     }
-    if (!this.game.isWater(clickRef)) return;
+    // Special unit selected + click on/near a valid enemy target =
+    // attack order (torpedo / depth charge / mine sweep / carrier
+    // plane / fighter intercept / bomber strike). Click elsewhere =
+    // move order (below): empty water for ships, any tile for land
+    // aircraft.
+    if (this.selectedUnit && this.selectedUnit.type() !== UnitType.Warship) {
+      const target = this.findEnemyTargetNearCell(clickRef);
+      const outcome = resolveSpecialClick(this.commandMode, {
+        hasEnemyTarget: target !== null,
+        isWater: this.game.isWater(clickRef),
+        isAircraft: isLandAircraft(this.selectedUnit.type()),
+      });
+      if (outcome === "destroyer_nuke") {
+        this.onDestroyerNukeClick(clickRef);
+        return;
+      }
+      if (outcome === "plant_mine") {
+        // Keep the destroyer selected: the bar now shows the cooldown
+        // and the next mine's cost counting from this plant order.
+        this.eventBus.emit(
+          new PlantMineIntentEvent(this.selectedUnit.id(), clickRef),
+        );
+        this.setCommandMode(null);
+        return;
+      }
+      if (outcome === "attack" && target) {
+        this.eventBus.emit(
+          new SpecialAttackIntentEvent(this.selectedUnit.id(), target.id()),
+        );
+        // Keep the unit selected (29/12n): the bar now shows why
+        // it is not firing yet (perseguindo / aguardando guerra /
+        // escudo). Deselecting here hid every one of those states
+        // and the order read as disobeyed.
+        this.attackRefusal = null;
+        this.setCommandMode(null);
+        this.commandBarSignature = "";
+        this.updateCommandBar();
+        return;
+      }
+      if (outcome === "keep-mode") {
+        if (this.commandMode === "attack") {
+          this.attackRefusal = translateText(
+            "special_commands.attack_no_target",
+          );
+          this.commandBarSignature = "";
+          this.updateCommandBar();
+        }
+        return;
+      }
+      // "move" falls through to the move order below; "ignore" is a land
+      // click with no mode armed, handled by the isWater check below.
+    }
+    if (!this.game.isWater(clickRef)) {
+      // Land click: an all-aircraft multi-selection still takes the
+      // move/patrol order here, and with nothing selected a click
+      // right on an own fighter/bomber selects it. Anything else is
+      // the normal land click (attack/radial), not ours.
+      const multiAllAircraft =
+        this.multiSelectedWarships.length > 0 &&
+        this.multiSelectedWarships.every((u) => isLandAircraft(u.type()));
+      const singleAircraft =
+        this.selectedUnit !== null && isLandAircraft(this.selectedUnit.type());
+      if (!multiAllAircraft && !singleAircraft) {
+        if (
+          !this.selectedUnit &&
+          this.multiSelectedWarships.length === 0 &&
+          // A build ghost is armed: the click places the structure,
+          // it must not select a parked aircraft instead.
+          !this.uiState?.ghostStructure
+        ) {
+          const nearby = (
+            nearbyWarships ??
+            this.findWarshipsNearCell(clickRef, AIRCRAFT_LAND_SELECTION_RADIUS)
+          ).filter((u) => isLandAircraft(u.type()));
+          if (nearby.length > 0) {
+            this.eventBus.emit(new UnitSelectionEvent(nearby[0], true));
+          }
+        }
+        return;
+      }
+      // All-aircraft selection: fall through to the move order below.
+    }
 
     if (this.multiSelectedWarships.length > 0) {
       const myPlayer = this.game.myPlayer();
@@ -229,8 +418,29 @@ export class WarshipSelectionController implements Controller {
       }
       return;
     }
-    if (!this.game.isWater(clickRef)) {
-      this.eventBus.emit(new ContextMenuEvent(event.x, event.y));
+    if (
+      !this.game.isWater(clickRef) &&
+      !(this.selectedUnit && this.selectedUnit.type() !== UnitType.Warship) &&
+      this.multiSelectedWarships.length === 0
+    ) {
+      // A tap right on an own fighter/bomber selects it instead of
+      // opening the radial menu (tight radius: land taps also attack;
+      // never while a build ghost is armed).
+      const nearbyAircraft = this.uiState?.ghostStructure
+        ? []
+        : this.findWarshipsNearCell(
+            clickRef,
+            AIRCRAFT_LAND_SELECTION_RADIUS,
+          ).filter((u) => isLandAircraft(u.type()));
+      if (nearbyAircraft.length === 0) {
+        this.eventBus.emit(new ContextMenuEvent(event.x, event.y));
+        return;
+      }
+      this.onMouseUp(
+        new MouseUpEvent(event.x, event.y),
+        clickRef,
+        nearbyAircraft,
+      );
       return;
     }
     if (this.selectedUnit || this.multiSelectedWarships.length > 0) {
@@ -262,15 +472,17 @@ export class WarshipSelectionController implements Controller {
     const myPlayer = this.game.myPlayer();
     if (!myPlayer) return;
 
-    const selected = this.game.units(UnitType.Warship).filter((unit) => {
-      if (!unit.isActive() || unit.owner() !== myPlayer) return false;
-      const screen = this.transformHandler.worldToScreenCoordinates(
-        new Cell(this.game.x(unit.tile()), this.game.y(unit.tile())),
-      );
-      return (
-        screen.x >= x1 && screen.x <= x2 && screen.y >= y1 && screen.y <= y2
-      );
-    });
+    const selected = this.game
+      .units(...SELECTABLE_UNIT_TYPES)
+      .filter((unit) => {
+        if (!unit.isActive() || unit.owner() !== myPlayer) return false;
+        const screen = this.transformHandler.worldToScreenCoordinates(
+          new Cell(this.game.x(unit.tile()), this.game.y(unit.tile())),
+        );
+        return (
+          screen.x >= x1 && screen.x <= x2 && screen.y >= y1 && screen.y <= y2
+        );
+      });
 
     // Clear single selection if we got a box selection
     if (selected.length > 0 && this.selectedUnit) {
@@ -283,7 +495,7 @@ export class WarshipSelectionController implements Controller {
     const myPlayer = this.game.myPlayer();
     if (!myPlayer) return [];
     return this.game
-      .units(UnitType.Warship)
+      .units(...SELECTABLE_UNIT_TYPES)
       .filter((u) => u.isActive() && u.owner() === myPlayer);
   }
 
@@ -316,9 +528,13 @@ export class WarshipSelectionController implements Controller {
   private onUnitSelection(event: UnitSelectionEvent) {
     this.multiSelectedWarships = [];
     this.selectedUnit = null;
+    this.commandMode = null;
+    this.attackRefusal = null;
 
     if (!event.isSelected) {
       this.view.setSelectedUnits([]);
+      if (this.uiState) this.uiState.selectedSpecialUnitId = null;
+      this.updateCommandBar();
       return;
     }
 
@@ -329,5 +545,565 @@ export class WarshipSelectionController implements Controller {
       this.selectedUnit = event.unit;
       this.view.setSelectedUnits(event.unit ? [event.unit.id()] : []);
     }
+    if (this.uiState) {
+      this.uiState.selectedSpecialUnitId =
+        this.selectedUnit && isSpecialCommandUnit(this.selectedUnit.type())
+          ? this.selectedUnit.id()
+          : null;
+    }
+    this.updateCommandBar();
+  }
+
+  private setCommandMode(mode: SpecialCommandMode | null) {
+    if (this.commandMode === mode) return;
+    this.commandMode = mode;
+    this.nukeRefusal = null;
+    this.attackRefusal = null;
+    this.updateCommandBar();
+  }
+
+  /**
+   * Aim-mode click for the destroyer's atom bomb: refuse out of
+   * range / allied / own / impassable targets with a visible
+   * reason and stay armed; otherwise send the intent and watch
+   * for the bomb in flight to start the local cooldown countdown
+   * (a diplomacy-blocked launch — peace declares war first —
+   * never shows a bomb, so it never starts a phantom countdown;
+   * the engine's war-declared message explains that case).
+   */
+  private onDestroyerNukeClick(clickRef: TileRef) {
+    const unit = this.selectedUnit;
+    const myPlayer = this.game.myPlayer();
+    if (!unit || !myPlayer) return;
+    const owner = this.game.owner(clickRef);
+    const check = destroyerNukeTargetCheck({
+      distSquared: this.game.euclideanDistSquared(unit.tile(), clickRef),
+      targetOwner: !owner.isPlayer()
+        ? "neutral"
+        : owner === myPlayer
+          ? "self"
+          : myPlayer.isFriendly(owner)
+            ? "friendly"
+            : "enemy",
+      impassable: this.game.isImpassable(clickRef),
+    });
+    if (check !== "ok") {
+      this.nukeRefusal = translateText(
+        check === "out_of_range"
+          ? "special_commands.destroyer_nuke_out_of_range"
+          : check === "ally"
+            ? "special_commands.destroyer_nuke_ally_target"
+            : "special_commands.destroyer_nuke_impassable",
+        { range: destroyerNukeButtonState(undefined, 0n, 0).range },
+      );
+      this.commandBarSignature = "";
+      this.updateCommandBar();
+      return;
+    }
+    this.pendingNukeLaunch = {
+      unitId: unit.id(),
+      tile: clickRef,
+      // Intent round-trip + first flight tick; generous for
+      // multiplayer latency, still far below the 60s war warning.
+      deadlineTick: this.game.ticks() + 150,
+      knownBombIds: new Set(
+        this.game
+          .units(UnitType.AtomBomb)
+          .filter((b) => b.owner() === myPlayer)
+          .map((b) => b.id()),
+      ),
+    };
+    this.eventBus.emit(new DestroyerNukeIntentEvent(unit.id(), clickRef));
+    // Keep the destroyer selected: the bar shows the cooldown once
+    // the launch is confirmed in flight.
+    this.setCommandMode(null);
+  }
+
+  private confirmPendingNukeLaunch() {
+    const pending = this.pendingNukeLaunch;
+    if (pending === null) return;
+    const myPlayer = this.game.myPlayer();
+    const launched =
+      myPlayer !== null &&
+      this.game
+        .units(UnitType.AtomBomb)
+        .some(
+          (b) =>
+            b.owner() === myPlayer &&
+            b.isActive() &&
+            b.targetTile() === pending.tile &&
+            !pending.knownBombIds.has(b.id()),
+        );
+    if (launched) {
+      const launcher = this.game.unit(pending.unitId);
+      this.nukeLocalReadyTick.set(
+        pending.unitId,
+        this.game.ticks() +
+          destroyerNukeCooldownTicks(
+            launcher?.warshipStateOrUndefined()?.navalLevel ?? 1,
+          ),
+      );
+      this.pendingNukeLaunch = null;
+      this.commandBarSignature = "";
+      this.updateCommandBar();
+    } else if (this.game.ticks() > pending.deadlineTick) {
+      this.pendingNukeLaunch = null;
+    }
+  }
+
+  /**
+   * On-screen command bar for a selected special unit: the sword button
+   * (Atacar alvo) arms target mode with a visible instruction, Mover /
+   * Patrulhar arm a water click. This replaces the radial menu's centre
+   * sword for these units — that button is disabled on water, where
+   * specials live, so it never sent an order (feedback 2026-12-28).
+   * DOM overlay owned here, like the drag rectangle.
+   */
+  private updateCommandBar() {
+    if (typeof document === "undefined") return;
+    const unit = this.selectedUnit;
+    const show =
+      unit !== null && unit.isActive() && isSpecialCommandUnit(unit.type());
+    if (!show) {
+      if (this.commandBarEl) this.commandBarEl.style.display = "none";
+      this.commandBarSignature = "";
+      return;
+    }
+    if (this.commandBarEl === null) {
+      const el = document.createElement("div");
+      el.id = "special-unit-commands";
+      el.style.cssText =
+        "position:fixed;left:50%;transform:translateX(-50%);bottom:150px;max-width:96vw;" +
+        "z-index:40;display:flex;flex-direction:column;align-items:center;gap:4px;" +
+        "pointer-events:none;font-family:inherit";
+      // A press on the bar must not start a map drag/click underneath.
+      el.addEventListener("pointerdown", (e) => e.stopPropagation());
+      document.body.appendChild(el);
+      this.commandBarEl = el;
+    }
+    const el = this.commandBarEl;
+    el.style.display = "flex";
+    const tick = this.game.ticks();
+    const state = unit.warshipStateOrUndefined();
+    const status = specialUnitStatus(unit.type(), state, tick);
+    const isDestroyer = unit.type() === UnitType.Destroyer;
+    const plant =
+      isDestroyer && !this.game.config().isUnitDisabled(UnitType.NavalMine)
+        ? plantMineButtonState(state, this.game.myPlayer()?.gold() ?? 0n, tick)
+        : null;
+    const buildPlane =
+      unit.type() === UnitType.AircraftCarrier
+        ? buildPlaneButtonState(state, this.game.myPlayer()?.gold() ?? 0n)
+        : null;
+    const nuke =
+      isDestroyer && !this.game.config().isUnitDisabled(UnitType.AtomBomb)
+        ? destroyerNukeButtonState(
+            state,
+            this.game.myPlayer()?.gold() ?? 0n,
+            tick,
+            this.nukeLocalReadyTick.get(unit.id()) ?? 0,
+          )
+        : null;
+    // Redraw only when something on the bar changed (tick() calls this
+    // every tick for the cooldown countdown).
+    const signature = [
+      unit.id(),
+      this.commandMode,
+      status.navalLevel,
+      status.airLevel,
+      status.rearmSeconds,
+      status.aa?.join("/"),
+      status.planes?.join("/"),
+      status.torpedoesPerSalvo,
+      status.revealedSeconds,
+      plant?.cost,
+      plant?.cooldownSeconds,
+      plant?.block,
+      nuke?.cost,
+      nuke?.cooldownSeconds,
+      nuke?.block,
+      buildPlane?.block,
+      this.nukeRefusal,
+      this.attackRefusal,
+      state?.orderedTargetId,
+      state?.orderedAttackBlock,
+      // Pursuing distance, bucketed so the bar does not rebuild
+      // (and replace its buttons) every tick while closing.
+      state?.orderedTargetId
+        ? Math.floor(
+            Math.sqrt(
+              this.game.euclideanDistSquared(
+                unit.tile(),
+                this.game.unit(state.orderedTargetId)?.tile() ?? unit.tile(),
+              ),
+            ) / 10,
+          )
+        : "",
+      state?.defensiveLineAnchor,
+    ].join("|");
+    if (signature === this.commandBarSignature) return;
+    this.commandBarSignature = signature;
+
+    const nameKey =
+      unit.type() === UnitType.Submarine
+        ? "unit_type.submarine"
+        : isDestroyer
+          ? "unit_type.destroyer"
+          : unit.type() === UnitType.Fighter
+            ? "unit_type.fighter"
+            : unit.type() === UnitType.Bomber
+              ? "unit_type.bomber"
+              : "unit_type.aircraft_carrier";
+    const aircraft = isLandAircraft(unit.type());
+    const button = (
+      mode:
+        | SpecialCommandMode
+        | "cancel"
+        | "build_plane"
+        | "defensive_line"
+        | "escort_toggle",
+      label: string,
+      icon: string,
+      opts: { disabled?: boolean; title?: string } = {},
+    ) =>
+      `<button data-mode="${mode}" ${opts.disabled ? "disabled" : ""}` +
+      (opts.title ? ` title="${opts.title}"` : "") +
+      ` style="pointer-events:auto;cursor:${opts.disabled ? "not-allowed" : "pointer"};` +
+      `opacity:${opts.disabled ? ".55" : "1"};` +
+      `display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:6px;white-space:nowrap;line-height:1.15;` +
+      `border:1px solid ${this.commandMode === mode ? "#f87171" : "rgba(255,255,255,.35)"};` +
+      `background:${this.commandMode === mode ? "rgba(127,29,29,.95)" : "rgba(10,22,38,.94)"};` +
+      `color:#fff;font-size:12px;font-weight:600">` +
+      (icon
+        ? `<img src="${icon}" alt="" style="width:13px;height:13px">`
+        : "") +
+      `${label}</button>`;
+    // One quiet status line: naval level (from the home port) or air
+    // level (from the home airfield), plus the weapon number that
+    // defines this unit. No extra HUD panels.
+    const statusParts = [
+      aircraft
+        ? translateText("special_commands.air_level", {
+            level: status.airLevel ?? 1,
+          })
+        : translateText("special_commands.naval_level", {
+            level: status.navalLevel,
+          }),
+    ];
+    if (status.rearmSeconds !== undefined) {
+      statusParts.push(
+        translateText(
+          unit.type() === UnitType.Submarine ||
+            unit.type() === UnitType.Destroyer
+            ? "special_commands.weapon_reloading"
+            : "special_commands.rearming",
+          { seconds: status.rearmSeconds },
+        ),
+      );
+    }
+    // Bomber order held out of base radius (29/12f): say why it is
+    // sitting on the ground instead of silently doing nothing.
+    if (unit.type() === UnitType.Bomber && state?.orderedTargetId) {
+      const target = this.game.unit(state.orderedTargetId);
+      const home = state.homeAirfieldId
+        ? this.game.unit(state.homeAirfieldId)
+        : undefined;
+      const range = this.game.config().bomberRange();
+      if (
+        target &&
+        home &&
+        this.game.euclideanDistSquared(home.tile(), target.tile()) >
+          range * range
+      ) {
+        statusParts.push(
+          translateText("special_commands.bomber_out_of_range", { range }),
+        );
+      } else if (target && status.rearmSeconds === undefined) {
+        statusParts.push(translateText("special_commands.bomber_waiting"));
+      }
+    }
+    // Ordered-attack feedback (29/12n): why it is not firing yet.
+    const attackStatus = attackOrderStatus(state);
+    if (attackStatus !== null) {
+      const target = state?.orderedTargetId
+        ? this.game.unit(state.orderedTargetId)
+        : undefined;
+      const weaponRange =
+        unit.type() === UnitType.Submarine
+          ? this.game.config().submarineTorpedoRange()
+          : unit.type() === UnitType.Destroyer
+            ? this.game.config().destroyerTorpedoRange()
+            : unit.type() === UnitType.AircraftCarrier
+              ? this.game.config().carrierPlaneRange()
+              : unit.type() === UnitType.Bomber
+                ? this.game.config().bomberRange()
+                : this.game.config().fighterPatrolRange();
+      statusParts.push(
+        translateText(`special_commands.attack_${attackStatus}`, {
+          range: weaponRange,
+          distance: target
+            ? Math.round(
+                Math.sqrt(
+                  this.game.euclideanDistSquared(unit.tile(), target.tile()),
+                ),
+              )
+            : 0,
+        }),
+      );
+    }
+    if (status.aa) {
+      statusParts.push(
+        translateText("special_commands.aa_ammo", {
+          ammo: status.aa[0],
+          max: status.aa[1],
+        }),
+      );
+    }
+    // Aircraft damage at the current base level (29/12f): smooth
+    // per-level curve, shown so upgrading the base reads as power.
+    if (unit.type() === UnitType.Fighter) {
+      statusParts.push(
+        translateText("special_commands.plane_damage", {
+          damage: this.game.config().fighterDamage(status.airLevel ?? 1),
+        }),
+      );
+    } else if (unit.type() === UnitType.Bomber) {
+      statusParts.push(
+        translateText("special_commands.plane_damage", {
+          damage: this.game.config().bomberDamage(status.airLevel ?? 1),
+        }),
+      );
+    } else if (unit.type() === UnitType.AircraftCarrier) {
+      statusParts.push(
+        translateText("special_commands.plane_damage", {
+          damage: this.game.config().carrierPlaneDamage(status.navalLevel),
+        }),
+      );
+    }
+    if (status.planes) {
+      statusParts.push(
+        translateText("special_commands.planes", {
+          count: status.planes[0],
+          max: status.planes[1],
+        }),
+      );
+    }
+    if (status.torpedoesPerSalvo !== undefined) {
+      statusParts.push(
+        translateText("special_commands.torpedoes_per_salvo", {
+          count: status.torpedoesPerSalvo,
+        }),
+      );
+    }
+    if (status.revealedSeconds > 0) {
+      statusParts.push(
+        translateText("special_commands.revealed", {
+          seconds: status.revealedSeconds,
+        }),
+      );
+    }
+    const plantButton =
+      plant === null
+        ? ""
+        : button(
+            "plant_mine",
+            translateText("special_commands.plant_mine", {
+              cost: renderNumber(plant.cost),
+            }) +
+              (plant.cooldownSeconds > 0 ? ` · ${plant.cooldownSeconds}s` : ""),
+            assetUrl("images/NavalMineIconWhite.svg"),
+            {
+              disabled: plant.disabled,
+              title:
+                plant.block === "cooldown"
+                  ? translateText("special_commands.plant_mine_cooldown", {
+                      seconds: plant.cooldownSeconds,
+                    })
+                  : plant.block === "gold"
+                    ? translateText("build_menu.not_enough_money")
+                    : translateText("special_commands.plant_mine_hint"),
+            },
+          );
+    const nukeCooldownLabel =
+      nuke !== null && nuke.cooldownSeconds > 0
+        ? ` · ${Math.floor(nuke.cooldownSeconds / 60)}:${String(
+            nuke.cooldownSeconds % 60,
+          ).padStart(2, "0")}`
+        : "";
+    const nukeButton =
+      nuke === null
+        ? ""
+        : button(
+            "destroyer_nuke",
+            translateText("special_commands.destroyer_nuke", {
+              cost: renderNumber(nuke.cost),
+            }) + nukeCooldownLabel,
+            assetUrl("images/NukeIconWhite.svg"),
+            {
+              disabled: nuke.disabled,
+              title:
+                nuke.block === "cooldown"
+                  ? translateText("special_commands.destroyer_nuke_cooldown", {
+                      seconds: nuke.cooldownSeconds,
+                    })
+                  : nuke.block === "gold"
+                    ? translateText("build_menu.not_enough_money")
+                    : translateText("special_commands.destroyer_nuke_hint", {
+                        range: nuke.range,
+                        seconds: nuke.reloadSeconds,
+                      }),
+            },
+          );
+    const buildPlaneButton =
+      buildPlane === null
+        ? ""
+        : button(
+            "build_plane",
+            translateText("special_commands.build_plane", {
+              cost: renderNumber(buildPlane.cost),
+            }),
+            assetUrl("images/CarrierPlaneIconWhite.svg"),
+            {
+              disabled: buildPlane.disabled,
+              title:
+                buildPlane.block === "full"
+                  ? translateText("special_commands.build_plane_full")
+                  : buildPlane.block === "gold"
+                    ? translateText("build_menu.not_enough_money")
+                    : translateText("special_commands.build_plane_hint"),
+            },
+          );
+    const lineButton = !isDestroyer
+      ? ""
+      : button(
+          "defensive_line",
+          translateText(
+            state?.defensiveLineAnchor !== undefined
+              ? "special_commands.defensive_line_off"
+              : "special_commands.defensive_line",
+          ),
+          "",
+          { title: translateText("special_commands.defensive_line_hint") },
+        );
+    const escortButton =
+      unit.type() !== UnitType.Bomber
+        ? ""
+        : button(
+            "escort_toggle",
+            translateText(
+              state?.escortEnabled === false
+                ? "special_commands.escort_off"
+                : "special_commands.escort_on",
+            ),
+            "",
+            { title: translateText("special_commands.escort_hint") },
+          );
+    const hint =
+      this.nukeRefusal ??
+      this.attackRefusal ??
+      (this.commandMode === "attack"
+        ? translateText(
+            aircraft
+              ? unit.type() === UnitType.Fighter
+                ? "special_commands.choose_target_fighter"
+                : "special_commands.choose_target_bomber"
+              : "special_commands.choose_target",
+          )
+        : this.commandMode === "move"
+          ? translateText(
+              aircraft
+                ? "special_commands.choose_move_air"
+                : "special_commands.choose_move",
+            )
+          : this.commandMode === "patrol"
+            ? translateText(
+                aircraft
+                  ? "special_commands.choose_patrol_air"
+                  : "special_commands.choose_patrol",
+              )
+            : this.commandMode === "plant_mine"
+              ? translateText("special_commands.choose_plant_mine")
+              : this.commandMode === "destroyer_nuke" && nuke !== null
+                ? translateText("special_commands.choose_destroyer_nuke", {
+                    range: nuke.range,
+                    cost: renderNumber(nuke.cost),
+                  })
+                : "");
+    el.innerHTML =
+      `<div style="display:flex;flex-direction:column;align-items:center;gap:4px;` +
+      `padding:5px 7px;border-radius:8px;background:rgba(10,22,38,.88);max-width:96vw;` +
+      `border:1px solid rgba(255,255,255,.18)">` +
+      `<div style="display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:4px">` +
+      `<span style="color:#fff;font-size:12px;font-weight:700;padding:0 2px;white-space:nowrap">` +
+      `${translateText(nameKey)}</span>` +
+      button(
+        "attack",
+        translateText("special_commands.attack"),
+        assetUrl("images/SwordIconWhite.svg"),
+      ) +
+      button("move", translateText("special_commands.move"), "") +
+      button("patrol", translateText("special_commands.patrol"), "") +
+      plantButton +
+      lineButton +
+      escortButton +
+      nukeButton +
+      buildPlaneButton +
+      (this.commandMode !== null
+        ? button("cancel", translateText("special_commands.cancel"), "")
+        : "") +
+      `</div>` +
+      `<div style="color:rgba(255,255,255,.75);font-size:11px;font-weight:600;white-space:nowrap">` +
+      `${statusParts.join(" · ")}</div>` +
+      `</div>` +
+      (hint
+        ? `<div style="pointer-events:none;padding:5px 12px;border-radius:8px;` +
+          `background:rgba(127,29,29,.92);color:#fff;font-size:12px;font-weight:600">${hint}</div>`
+        : "");
+    el.querySelectorAll<HTMLButtonElement>("button[data-mode]").forEach(
+      (btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (btn.disabled) return;
+          const mode = btn.dataset.mode as
+            | SpecialCommandMode
+            | "cancel"
+            | "build_plane"
+            | "defensive_line"
+            | "escort_toggle";
+          if (mode === "escort_toggle") {
+            if (this.selectedUnit !== null) {
+              this.eventBus.emit(
+                new EscortToggleIntentEvent(this.selectedUnit.id()),
+              );
+            }
+            this.commandBarSignature = "";
+            return;
+          }
+          if (mode === "defensive_line") {
+            if (this.selectedUnit !== null) {
+              this.eventBus.emit(
+                new DefensiveLineIntentEvent(this.selectedUnit.id()),
+              );
+            }
+            this.commandBarSignature = "";
+            return;
+          }
+          if (mode === "build_plane") {
+            // Instant paid order, not an armed click mode.
+            if (this.selectedUnit !== null) {
+              this.eventBus.emit(
+                new BuildCarrierPlaneIntentEvent(this.selectedUnit.id()),
+              );
+            }
+            this.commandBarSignature = "";
+            return;
+          }
+          // Cancel button, or clicking the armed button again, disarms.
+          this.setCommandMode(
+            mode === "cancel" || this.commandMode === mode ? null : mode,
+          );
+        });
+      },
+    );
   }
 }

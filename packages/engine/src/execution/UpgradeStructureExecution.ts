@@ -1,4 +1,8 @@
-import { MAX_UPGRADE_AMOUNT } from "@openfront/engine-api/game/GameTypes";
+import {
+  airfieldUpgradeCost,
+  MAX_UPGRADE_AMOUNT,
+  UnitType,
+} from "@openfront/engine-api/game/GameTypes";
 import {
   zInt,
   zNum,
@@ -43,7 +47,10 @@ export class UpgradeStructureExecution implements Execution {
       const cost = mg.unitInfo(this.structure.type()).cost;
       let total = 0n;
       for (let i = 0; i < this.amount; i++) {
-        total += cost(mg, this.player, i);
+        total +=
+          this.structure.type() === UnitType.Airfield
+            ? airfieldUpgradeCost(this.structure.level() + i)
+            : cost(mg, this.player, i);
         if (total > this.player.gold()) return;
       }
     }

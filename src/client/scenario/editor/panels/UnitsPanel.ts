@@ -22,6 +22,7 @@ export const UNIT_NAMES: Record<UnitPick, string> = {
   [UnitType.Port]: "unit_type.port",
   [UnitType.Factory]: "unit_type.factory",
   [UnitType.Warship]: "unit_type.warship",
+  [UnitType.Airfield]: "unit_type.airfield",
 };
 
 const UNIT_ICONS: Record<UnitPick, OfIconName> = {
@@ -32,6 +33,7 @@ const UNIT_ICONS: Record<UnitPick, OfIconName> = {
   [UnitType.Port]: "port",
   [UnitType.Factory]: "factory",
   [UnitType.Warship]: "warship",
+  [UnitType.Airfield]: "airfield",
 };
 
 export const UNIT_PROBLEMS: Record<UnitProblem, string> = {

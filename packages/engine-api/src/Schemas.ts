@@ -32,6 +32,18 @@ export type Intent =
   | AllianceRejectIntent
   | AllianceExtensionIntent
   | BreakAllianceIntent
+  | DeclareWarIntent
+  | ProposePeaceIntent
+  | AcceptPeaceIntent
+  | RejectPeaceIntent
+  | ProposeTreatyIntent
+  | AcceptTreatyIntent
+  | RejectTreatyIntent
+  | IssueUltimatumIntent
+  | AcceptUltimatumIntent
+  | RejectUltimatumIntent
+  | ChooseGeneralClassIntent
+  | ChooseGeneralTalentIntent
   | TargetPlayerIntent
   | EmojiIntent
   | DonateGoldIntent
@@ -40,6 +52,12 @@ export type Intent =
   | EmbargoIntent
   | QuickChatIntent
   | MoveWarshipIntent
+  | SpecialAttackIntent
+  | PlantMineIntent
+  | BuildCarrierPlaneIntent
+  | DefensiveLineIntent
+  | EscortToggleIntent
+  | DestroyerNukeIntent
   | MarkDisconnectedIntent
   | EmbargoAllIntent
   | UpgradeStructureIntent
@@ -61,6 +79,22 @@ export type CancelBoatIntent = z.infer<typeof CancelBoatIntentSchema>;
 export type AllianceRequestIntent = z.infer<typeof AllianceRequestIntentSchema>;
 export type AllianceRejectIntent = z.infer<typeof AllianceRejectIntentSchema>;
 export type BreakAllianceIntent = z.infer<typeof BreakAllianceIntentSchema>;
+export type DeclareWarIntent = z.infer<typeof DeclareWarIntentSchema>;
+export type ProposePeaceIntent = z.infer<typeof ProposePeaceIntentSchema>;
+export type AcceptPeaceIntent = z.infer<typeof AcceptPeaceIntentSchema>;
+export type RejectPeaceIntent = z.infer<typeof RejectPeaceIntentSchema>;
+export type ProposeTreatyIntent = z.infer<typeof ProposeTreatyIntentSchema>;
+export type AcceptTreatyIntent = z.infer<typeof AcceptTreatyIntentSchema>;
+export type RejectTreatyIntent = z.infer<typeof RejectTreatyIntentSchema>;
+export type IssueUltimatumIntent = z.infer<typeof IssueUltimatumIntentSchema>;
+export type AcceptUltimatumIntent = z.infer<typeof AcceptUltimatumIntentSchema>;
+export type RejectUltimatumIntent = z.infer<typeof RejectUltimatumIntentSchema>;
+export type ChooseGeneralClassIntent = z.infer<
+  typeof ChooseGeneralClassIntentSchema
+>;
+export type ChooseGeneralTalentIntent = z.infer<
+  typeof ChooseGeneralTalentIntentSchema
+>;
 export type TargetPlayerIntent = z.infer<typeof TargetPlayerIntentSchema>;
 export type EmojiIntent = z.infer<typeof EmojiIntentSchema>;
 export type DonateGoldIntent = z.infer<typeof DonateGoldIntentSchema>;
@@ -71,6 +105,14 @@ export type UpgradeStructureIntent = z.infer<
   typeof UpgradeStructureIntentSchema
 >;
 export type MoveWarshipIntent = z.infer<typeof MoveWarshipIntentSchema>;
+export type SpecialAttackIntent = z.infer<typeof SpecialAttackIntentSchema>;
+export type PlantMineIntent = z.infer<typeof PlantMineIntentSchema>;
+export type BuildCarrierPlaneIntent = z.infer<
+  typeof BuildCarrierPlaneIntentSchema
+>;
+export type DefensiveLineIntent = z.infer<typeof DefensiveLineIntentSchema>;
+export type EscortToggleIntent = z.infer<typeof EscortToggleIntentSchema>;
+export type DestroyerNukeIntent = z.infer<typeof DestroyerNukeIntentSchema>;
 export type QuickChatIntent = z.infer<typeof QuickChatIntentSchema>;
 export type MarkDisconnectedIntent = z.infer<
   typeof MarkDisconnectedIntentSchema
@@ -353,6 +395,14 @@ export const GameConfigSchema = z.compile(
     customAllianceDuration: zb.uint({ max: 15 }).nullable().optional(), // In minutes; 0 disables alliances
     startDelay: zb.uint({ max: 600 }).nullable().optional(), // In seconds
     spawnImmunityDuration: zb.uint().nullable().optional(), // In ticks
+    // Strong diplomacy (Conquista rules): birth shield, war declarations
+    // with a warning window and public reputation. Default on in Config;
+    // set false for the classic fast mode (Batalha Rapida).
+    strongDiplomacy: z.boolean().optional(),
+    // General (fatia 4): class/level/XP/talents for real players.
+    // Defaults to strongDiplomacy in Config, so Conquista has it and
+    // Batalha Rapida (classic rules) does not.
+    general: z.boolean().optional(),
     disabledUnits: z.enum(UnitType).array().optional(),
     playerTeams: TeamCountConfigSchema.optional(),
     goldMultiplier: zb.float({ min: 0.1, max: 1000 }).nullable().optional(),
@@ -488,6 +538,100 @@ export const BreakAllianceIntentSchema = z.object({
   recipient: MappedID,
 });
 
+// Strong diplomacy (fatia 2): explicit war declaration and peace offers.
+// Declaring through the button opens the same warning window as declaring
+// by attacking, without sending any attack. Peace is proposed by one side
+// and accepted/rejected by the other; accepting ends the war between the
+// pair. All four are no-ops when strong diplomacy is off.
+export const DeclareWarIntentSchema = z.object({
+  type: z.literal("declareWar"),
+  recipient: MappedID,
+});
+
+export const ProposePeaceIntentSchema = z.object({
+  type: z.literal("proposePeace"),
+  recipient: MappedID,
+});
+
+export const AcceptPeaceIntentSchema = z.object({
+  type: z.literal("acceptPeace"),
+  // The player who proposed the peace being accepted.
+  proposer: MappedID,
+});
+
+export const RejectPeaceIntentSchema = z.object({
+  type: z.literal("rejectPeace"),
+  proposer: MappedID,
+});
+
+// Strong diplomacy (fatia 3): non-aggression treaty offers, same shape
+// as peace offers. Accepting starts the treaty (5 min); attacking or
+// declaring war during it breaks it at a heavy reputation cost.
+export const ProposeTreatyIntentSchema = z.object({
+  type: z.literal("proposeTreaty"),
+  recipient: MappedID,
+});
+
+export const AcceptTreatyIntentSchema = z.object({
+  type: z.literal("acceptTreaty"),
+  // The player who proposed the treaty being accepted.
+  proposer: MappedID,
+});
+
+export const RejectTreatyIntentSchema = z.object({
+  type: z.literal("rejectTreaty"),
+  proposer: MappedID,
+});
+
+// Strong diplomacy (fechamento): ultimatum — pay an indemnity in gold
+// within 90s (war avoided, non-aggression treaty starts) or refuse /
+// let it expire and the issuer may declare war with a reduced 15s
+// warning window for 3 min (just cause). The demand is computed by
+// the engine from the target's gold; the client never picks an amount.
+export const IssueUltimatumIntentSchema = z.object({
+  type: z.literal("issueUltimatum"),
+  recipient: MappedID,
+});
+
+export const AcceptUltimatumIntentSchema = z.object({
+  type: z.literal("acceptUltimatum"),
+  // The player who issued the ultimatum being paid.
+  issuer: MappedID,
+});
+
+export const RejectUltimatumIntentSchema = z.object({
+  type: z.literal("rejectUltimatum"),
+  issuer: MappedID,
+});
+
+// General (fatia 4): a human picks their class once and one talent
+// per level from the HUD card. Nation AIs pick automatically.
+export const GeneralClassSchema = z.enum([
+  "diplomat",
+  "strategist",
+  "commander",
+  "administrator",
+]);
+export const GeneralTalentSchema = z.enum([
+  "mediator",
+  "firm_word",
+  "embassy_network",
+  "trade_routes",
+  "treasury",
+  "logistics",
+  "border_guard",
+  "offensive_doctrine",
+  "mobilization",
+]);
+export const ChooseGeneralClassIntentSchema = z.object({
+  type: z.literal("chooseGeneralClass"),
+  generalClass: GeneralClassSchema,
+});
+export const ChooseGeneralTalentIntentSchema = z.object({
+  type: z.literal("chooseGeneralTalent"),
+  talent: GeneralTalentSchema,
+});
+
 export const TargetPlayerIntentSchema = z.object({
   type: z.literal("targetPlayer"),
   target: MappedID,
@@ -553,6 +697,55 @@ export const CancelBoatIntentSchema = z.object({
 export const MoveWarshipIntentSchema = z.object({
   type: z.literal("move_warship"),
   unitIds: z.array(zb.int()).nonempty(),
+  tile: zb.uint(),
+});
+
+// Player order: special naval unit hunts/fires at a target unit.
+export const SpecialAttackIntentSchema = z.object({
+  type: z.literal("special_attack"),
+  unitId: zb.uint(),
+  targetUnitId: zb.uint(),
+});
+
+// Player order: a destroyer plants a naval mine. With a tile, the
+// destroyer sails to that water and plants within plant range of
+// itself; without one, it plants in the water beside itself. Cost
+// (NavalMine curve) and cooldown are enforced by the engine and
+// exposed on the destroyer's warshipState for the client button.
+export const PlantMineIntentSchema = z.object({
+  type: z.literal("plant_mine"),
+  unitId: zb.uint(),
+  tile: zb.uint().optional(),
+});
+
+// Player order: a destroyer launches an atom bomb at a tile within
+// DESTROYER_NUKE_RANGE of itself (rodada 29/12). Cost (2x the silo
+// atom bomb), per-destroyer cooldown, range and the diplomacy gate
+// are all enforced by DestroyerNukeExecution; allied/own targets
+// are refused outright (no surprise betrayal from a destroyer).
+// Player order: build a paid replacement plane on a carrier's deck
+// (finite wing, 2026-12-29). Cost/capacity enforced by the engine.
+export const BuildCarrierPlaneIntentSchema = z.object({
+  type: z.literal("build_carrier_plane"),
+  unitId: zb.uint(),
+});
+
+// Player order: toggle a destroyer's defensive-line station
+// (Matheus 2026-12-29). Anchors spaced from anchored neighbours.
+export const DefensiveLineIntentSchema = z.object({
+  type: z.literal("defensive_line"),
+  unitId: zb.uint(),
+});
+
+// Player order: toggle fighter escort on a bomber (2026-12-29).
+export const EscortToggleIntentSchema = z.object({
+  type: z.literal("escort_toggle"),
+  unitId: zb.uint(),
+});
+
+export const DestroyerNukeIntentSchema = z.object({
+  type: z.literal("destroyer_nuke"),
+  unitId: zb.uint(),
   tile: zb.uint(),
 });
 
@@ -737,6 +930,18 @@ export const IntentSchema = z.compile(
     AllianceRequestIntentSchema,
     AllianceRejectIntentSchema,
     BreakAllianceIntentSchema,
+    DeclareWarIntentSchema,
+    ProposePeaceIntentSchema,
+    AcceptPeaceIntentSchema,
+    RejectPeaceIntentSchema,
+    ProposeTreatyIntentSchema,
+    AcceptTreatyIntentSchema,
+    RejectTreatyIntentSchema,
+    IssueUltimatumIntentSchema,
+    AcceptUltimatumIntentSchema,
+    RejectUltimatumIntentSchema,
+    ChooseGeneralClassIntentSchema,
+    ChooseGeneralTalentIntentSchema,
     TargetPlayerIntentSchema,
     EmojiIntentSchema,
     DonateGoldIntentSchema,
@@ -746,6 +951,12 @@ export const IntentSchema = z.compile(
     EmbargoIntentSchema,
     EmbargoAllIntentSchema,
     MoveWarshipIntentSchema,
+    SpecialAttackIntentSchema,
+    PlantMineIntentSchema,
+    BuildCarrierPlaneIntentSchema,
+    DefensiveLineIntentSchema,
+    EscortToggleIntentSchema,
+    DestroyerNukeIntentSchema,
     QuickChatIntentSchema,
     AllianceExtensionIntentSchema,
     DeleteUnitIntentSchema,

@@ -1,4 +1,3 @@
-import type { AdblockState } from "../AdGatekeeper";
 import { gamePortal, type GamePortalName } from "../GamePortal";
 import { all, type Cleanup, on } from "../Lifecycle";
 import { analytics, type EventTracker } from "./Analytics";
@@ -25,11 +24,6 @@ export type SessionEntry =
   // sending the player to /game/<id>): the same visit, not a new arrival.
   | "internal";
 
-// How long session_start waits for the ad gate. The bait probe reads "clear"
-// within a frame, but Admiral's reading, which can turn it "blocked", comes
-// later; "blocked" is final and goes out at once, anything else at the end of
-// the wait. With no reading at all it is sent without `adblock`.
-const ADBLOCK_WAIT_MS = 5_000;
 // Set on the first session in this browser.
 const SEEN_KEY = "analytics-seen";
 
@@ -92,11 +86,6 @@ export function firstSession(storage: Storage): boolean | undefined {
   }
 }
 
-// The ad gate's adblock reading (AdGatekeeper's subscribe).
-export interface AdblockSource {
-  subscribe(fn: (state: AdblockState) => void): () => void;
-}
-
 export interface AnalyticsSessionDeps {
   tracker: Pick<EventTracker, "track" | "onHide">;
   entry: SessionEntry;
@@ -115,10 +104,6 @@ export class AnalyticsSession {
   private playerSeen = false;
   private adFree: boolean | undefined;
   private started = false;
-  // The ad gate's latest state while session_start waits.
-  private adblock: AdblockState | undefined;
-  // Stops waiting for the adblock reading.
-  private stopWaiting = () => {};
   // A session_end was sent and the page hasn't been shown since.
   private ended = false;
 
@@ -137,45 +122,24 @@ export class AnalyticsSession {
     if (document.visibilityState === "visible") this.ended = false;
   };
 
-  // The first /users/@me answer (false when there is no session). `adblock`
-  // is the ad gate when ads may show, null when they never do (ad-free,
-  // portals, the apps): then there's no reading to wait for.
-  playerKnown(adFree: boolean | undefined, adblock: AdblockSource | null) {
+  // The first /users/@me answer (false when there is no session).
+  playerKnown(adFree: boolean | undefined) {
     if (this.playerSeen) return;
     this.playerSeen = true;
     // Hidden before this, and the start went out then.
     if (this.started) return;
     this.adFree = adFree;
-    if (adblock === null) {
-      this.start();
-      return;
-    }
-    const timer = setTimeout(() => this.start(), ADBLOCK_WAIT_MS);
-    let unsubscribe: (() => void) | null = null;
-    this.stopWaiting = () => {
-      clearTimeout(timer);
-      unsubscribe?.();
-    };
-    unsubscribe = adblock.subscribe((state) => {
-      this.adblock = state;
-      if (state === "blocked") this.start();
-    });
-    // The gate was already blocked and start() ran inside subscribe.
-    if (this.started) unsubscribe();
+    this.start();
   }
 
   private start(): void {
     if (this.started) return;
     this.started = true;
-    this.stopWaiting();
     this.tracker.track({
       event: "session_start",
       entry: this.entry,
       ...(this.firstSession !== undefined
         ? { first_session: this.firstSession }
-        : {}),
-      ...(this.adblock !== undefined
-        ? { adblock: this.adblock === "blocked" }
         : {}),
       ...(this.adFree !== undefined ? { ad_free: this.adFree } : {}),
     });
@@ -194,7 +158,6 @@ export class AnalyticsSession {
   }
 
   dispose(): void {
-    this.stopWaiting();
     this.stopListening();
   }
 }

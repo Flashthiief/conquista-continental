@@ -1127,6 +1127,13 @@ export class BuildPreviewController implements Controller {
         return this.game.config().trainStationMaxRange();
       case UnitType.DefensePost:
         return this.game.config().defensePostRange();
+      case UnitType.Airfield:
+      case UnitType.Bomber:
+        // The bomber action radius from its home airfield: the circle
+        // the player is really placing when they site an airfield.
+        return this.game.config().bomberRange();
+      case UnitType.Fighter:
+        return this.game.config().fighterPatrolRange();
       default:
         return 0;
     }

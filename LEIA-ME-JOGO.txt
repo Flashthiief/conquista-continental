@@ -1,0 +1,6 @@
+Conquista Continental (fork local do OpenFront, AGPL v3)
+1. Instale o Node.js 24 (https://nodejs.org) se ainda nao tiver.
+2. Clique duas vezes em RODAR-JOGO.bat.
+3. Na primeira vez ele instala as dependencias (demora alguns minutos).
+4. O jogo abre em http://localhost:9000 - escolha Conquista e entre.
+Para parar: feche a janela preta do servidor.

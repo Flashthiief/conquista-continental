@@ -1,7 +1,6 @@
 import type { UserMeResponse, XpBooster } from "@openfront/shared/ApiSchemas";
 import { html, LitElement, nothing, svg, type TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
-import { isDesktopShell } from "../DesktopShell";
 import { all, type Cleanup, on, whileConnected } from "../Lifecycle";
 import { lastUserMeResponse } from "../UserMeBroadcast";
 import { prefersReducedMotion } from "../utilities/ReducedMotion";
@@ -14,7 +13,6 @@ import {
   showsActivated,
 } from "../XpBoostersApi";
 import {
-  adCovers,
   clampOffset,
   currentPlacement,
   footerInset,
@@ -24,7 +22,6 @@ import {
   readPosition,
   savePosition,
   type Side,
-  setPlacement,
   sideOf,
 } from "./HomeXpBoosterPlacement";
 
@@ -51,7 +48,6 @@ const FLOATING_QUERY = "(min-width: 640px)";
 const DEFAULT_BOTTOM_PX = 80;
 // How often to look for an ad over the card: ads load and swap on their own
 // schedule, with nothing to listen for.
-const AD_CHECK_MS = 1000;
 // The picker is about 260px tall: above the card when it fits there.
 const PICKER_ROOM_PX = 280;
 // Kept clear around the picker: 8px from the card, 8px inside the window.
@@ -207,25 +203,11 @@ export class HomeXpBooster extends LitElement {
     this.placement = next;
   };
 
-  private adTimer: ReturnType<typeof setInterval> | null = null;
-
-  // The Steam app shows no ads, so there the corner is always free.
-  private readonly checkAds = () => {
-    if (this.variant !== "floating" || isDesktopShell() || !this.floating()) {
-      setPlacement("corner");
-      return;
-    }
-    const rect = this.getBoundingClientRect();
-    if (rect.width === 0) return;
-    setPlacement(adCovers(rect) ? "column" : "corner");
-  };
-
   private readonly onResize = () => {
     // Crossing the phone width turns the mirroring on or off.
     this.requestUpdate();
     this.place();
     if (this.pickingKind !== null) this.placePicker();
-    this.checkAds();
   };
 
   // The footer scrolls with the page and the card doesn't: keep the card
@@ -242,7 +224,7 @@ export class HomeXpBooster extends LitElement {
       ? null
       : new ResizeObserver(this.onFooterMoved);
 
-  // As do a theme's snow and opening or closing a page: both are body classes.
+  // As does opening or closing a page: a body class.
   private readonly bodyClass = new MutationObserver(this.onFooterMoved);
 
   private floating(): boolean {
@@ -431,9 +413,6 @@ export class HomeXpBooster extends LitElement {
     if (this.variant === "floating") {
       this.pageSize?.observe(document.body);
       this.bodyClass.observe(document.body, { attributeFilter: ["class"] });
-      if (!isDesktopShell()) {
-        this.adTimer = setInterval(this.checkAds, AD_CHECK_MS);
-      }
     }
     const last = lastUserMeResponse();
     if (last !== null) this.apply(last.response);
@@ -445,8 +424,6 @@ export class HomeXpBooster extends LitElement {
     this.stopPlacement = null;
     this.pageSize?.disconnect();
     this.bodyClass.disconnect();
-    if (this.adTimer !== null) clearInterval(this.adTimer);
-    this.adTimer = null;
     this.stopFollowing();
   }
 

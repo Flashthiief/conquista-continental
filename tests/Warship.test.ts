@@ -1038,7 +1038,7 @@ describe("Warship", () => {
     expect(tradeShip.owner()).toBe(player1);
   });
 
-  test("Warship doesn't accept a new patrol tile if in a different water component", async () => {
+  test("Warship order into another water component redirects to reachable water (29/12, not silently dropped)", async () => {
     const newPatrolTile = game.ref(coastX + 5, 15);
 
     const warship = player1.buildUnit(
@@ -1067,7 +1067,14 @@ describe("Warship", () => {
 
     executeTicks(game, 10);
 
-    expect(warship.warshipState().patrolTile).toBe(game.ref(coastX + 1, 10));
+    // Redirected near the click, in the ship's own component —
+    // never the unreachable tile, never silently ignored.
+    const patrolTile = warship.warshipState().patrolTile!;
+    expect(patrolTile).not.toBe(newPatrolTile);
+    expect(game.getWaterComponent(patrolTile)).toBe(2);
+    expect(game.manhattanDist(patrolTile, newPatrolTile)).toBeLessThanOrEqual(
+      2,
+    );
   });
 
   test("Warship retreat does not throw and skips candidate port with null water component", async () => {

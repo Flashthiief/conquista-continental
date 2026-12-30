@@ -1,0 +1,5 @@
+# Cloudflare Pages — hospedagem SOLO (sem multiplayer) do Conquista Continental.
+# Sem credenciais aqui: o login é feito pelo wrangler na conta do Matheus.
+name = "conquista-continental"
+compatibility_date = "2026-12-29"
+pages_build_output_dir = "../../static"

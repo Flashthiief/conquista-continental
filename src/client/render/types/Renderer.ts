@@ -1,4 +1,5 @@
 import type { TileRef } from "@openfront/engine-api/game/GameMap";
+import type { GeneralView } from "@openfront/engine-api/game/GameUpdates";
 
 /** TrainType enum — numeric values matching UnitState.trainType. */
 export enum TrainType {
@@ -64,6 +65,46 @@ export interface AllianceData {
   hasExtensionRequest: boolean;
 }
 
+/** Strong diplomacy: a declared/active war (smallIDs). */
+export interface WarData {
+  other: number;
+  declarer: number;
+  declaredAt: number;
+  activeAt: number;
+}
+
+/** Strong diplomacy: a pending peace offer (smallIDs). */
+export interface PeaceProposalData {
+  other: number;
+  outgoing: boolean;
+  proposedAt: number;
+  expiresAt: number;
+}
+
+/** Strong diplomacy: an active non-aggression treaty (smallIDs). */
+export interface TreatyData {
+  other: number;
+  startedAt: number;
+  expiresAt: number;
+}
+
+/** Strong diplomacy: a pending treaty offer (smallIDs). */
+export interface TreatyProposalData {
+  other: number;
+  outgoing: boolean;
+  proposedAt: number;
+  expiresAt: number;
+}
+
+/** Strong diplomacy: a pending ultimatum (smallIDs). */
+export interface UltimatumData {
+  other: number;
+  outgoing: boolean;
+  demandGold: number;
+  issuedAt: number;
+  expiresAt: number;
+}
+
 export interface EmojiData {
   message: string;
   senderID: number;
@@ -94,6 +135,18 @@ export interface PlayerState {
   isDecaying: boolean;
   markedDoomsdayClockTick: number;
   betrayals: number;
+  reputation?: number;
+  betrayalExposedUntil?: number;
+  wars?: WarData[];
+  peaceProposals?: PeaceProposalData[];
+  personality?: string;
+  treaties?: TreatyData[];
+  treatyProposals?: TreatyProposalData[];
+  ultimatums?: UltimatumData[];
+  /** SmallIDs this player diplomatically embargoes (public). */
+  diplomaticEmbargoes?: number[];
+  /** The player's general (fatia 4); absent for tribes / general off. */
+  general?: GeneralView;
   hasSpawned: boolean;
   /** TileRef the player picked as their spawn (undefined if not yet spawned). */
   spawnTile?: number;
@@ -131,6 +184,12 @@ export interface UnitState {
   lastDeparture: number;
   level: number;
   veterancy: number;
+  /** warshipState.lastCombatTick (special ships reveal when firing). */
+  lastCombatTick?: number;
+  /** Destroyer defensive-line anchor tile (2026-12-29). */
+  defensiveLineAnchor?: number;
+  /** Parked plane: no sprite over its base (Matheus 2026-12-29). */
+  dockedAircraft?: boolean;
   hasTrainStation: boolean;
   trainType: number | null; // 0=Engine, 1=TailEngine, 2=Carriage
   loaded: boolean | null;

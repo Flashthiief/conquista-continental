@@ -632,6 +632,54 @@ export class PlayerView implements PlayerLike {
   betrayals(): number {
     return this.state.betrayals;
   }
+  reputation(): number {
+    return this.state.reputation ?? 100;
+  }
+  /** Tick until which this player is exposed for betrayal (0 = not). */
+  betrayalExposedUntil(): number {
+    return this.state.betrayalExposedUntil ?? 0;
+  }
+  isBetrayalExposed(): boolean {
+    return this.betrayalExposedUntil() > this.game.ticks();
+  }
+  /** Declared/active wars this player is in (strong diplomacy). */
+  wars() {
+    return this.state.wars ?? [];
+  }
+  /** Pending peace offers to/from this player (strong diplomacy). */
+  peaceProposals() {
+    return this.state.peaceProposals ?? [];
+  }
+  warWith(other: PlayerView) {
+    return this.wars().find((w) => w.other === other.smallID()) ?? null;
+  }
+  /** Nation AI personality (strong diplomacy); undefined for humans. */
+  personality(): string | undefined {
+    return this.state.personality;
+  }
+  /** Active non-aggression treaties (strong diplomacy). */
+  treaties() {
+    return this.state.treaties ?? [];
+  }
+  /** Pending treaty offers to/from this player (strong diplomacy). */
+  treatyProposals() {
+    return this.state.treatyProposals ?? [];
+  }
+  treatyWith(other: PlayerView) {
+    return this.treaties().find((t) => t.other === other.smallID()) ?? null;
+  }
+  /** Pending ultimatums to/from this player (strong diplomacy). */
+  ultimatums() {
+    return this.state.ultimatums ?? [];
+  }
+  /** SmallIDs this player diplomatically embargoes (public). */
+  diplomaticEmbargoes() {
+    return this.state.diplomaticEmbargoes ?? [];
+  }
+  /** The player's general (fatia 4); undefined for tribes / general off. */
+  general() {
+    return this.state.general;
+  }
   outgoingEmojis(): EmojiMessage[] {
     return this.state.outgoingEmojis;
   }

@@ -128,6 +128,10 @@ export class UnitView implements UnitLike {
     }
     return this._warshipState;
   }
+  /** warshipState() without the throw, for HUD display code. */
+  warshipStateOrUndefined(): WarshipState | undefined {
+    return this._warshipState;
+  }
   updateWarshipState(_update: Partial<WarshipState>): void {
     throw new Error("updateWarshipState is not supported on UnitView");
   }

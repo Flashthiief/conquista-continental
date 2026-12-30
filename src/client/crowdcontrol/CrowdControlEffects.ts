@@ -43,6 +43,7 @@ const STRUCTURES = [
   UnitType.DefensePost,
   UnitType.SAMLauncher,
   UnitType.MissileSilo,
+  UnitType.Airfield,
 ];
 
 // What lies across the streamer's border, read from the worker's border

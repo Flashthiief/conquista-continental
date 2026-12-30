@@ -6,9 +6,7 @@
  * symmetric and drawn upright. Sprites are tiny grayscale PNGs colorized on the
  * GPU using the standard 3-band gray replacement (180/130/70). MIRV
  * Warhead uses a programmatic 3×3 white square (colorized to border
- * color); Shell is a single white pixel. A seasonal atlas (SeasonalArt) can
- * paint the bombs, columns 3-5, in their own colors instead, and have some of
- * them turn to face their travel.
+ * color); Shell is a single white pixel.
  *
  * Two instanced draw calls per frame — ground units and missiles are
  * split into separate buffers for correct layer ordering:
@@ -28,6 +26,25 @@
  *   Col 9: Train Engine (5×5)
  *   Col 10: Train Carriage (5×5)
  *   Col 11: Train Carriage Loaded (5×5)
+ *   Col 12: Submarine (stealth) — art in the special atlas, below
+ *   Col 13: Destroyer — special atlas
+ *   Col 14: Aircraft Carrier — special atlas
+ *   Col 15: Carrier Plane — special atlas
+ *   Col 16: Naval Mine (11×11, stealth)
+ *   Col 17: Fighter — special atlas
+ *   Col 18: Bomber — special atlas
+ *
+ * Cols 12–15 and 17–18 keep their column numbers (flags, ring, scale
+ * key off them) but sample atlases/special-unit-atlas.png instead:
+ * 6 cells of 37px (submarine, destroyer, carrier, plane, fighter,
+ * bomber in that order) holding the detailed 31×31 top-down sprites
+ * (plane 15×15, centered) with a 3px transparent margin so the owner
+ * ring clears the bow/stern. The sprites point up (bow/nose at -Y)
+ * and the quad rotates to the unit's heading, derived CPU-side from
+ * lastPos→pos (see headingByte). Cols 17–18 of unit-atlas.png are
+ * transparent padding: ATLAS_COLS must equal its width in cells or
+ * every sprite samples the wrong region, even though the land
+ * aircraft never sample that atlas.
  *
  * Data flow:
  *   FrameSnapshot.units → filter by typeToAtlasIdx → instance VBO → GPU
@@ -44,8 +61,15 @@ import {
   UT_HYDROGEN_BOMB,
   UT_MIRV,
   UT_MIRV_WARHEAD,
+  UT_AIRCRAFT_CARRIER,
+  UT_BOMBER,
+  UT_CARRIER_PLANE,
+  UT_DESTROYER,
+  UT_FIGHTER,
+  UT_NAVAL_MINE,
   UT_SAM_MISSILE,
   UT_SHELL,
+  UT_SUBMARINE,
   UT_TRADE_SHIP,
   UT_TRAIN,
   UT_TRANSPORT,
@@ -53,7 +77,6 @@ import {
 } from "../../types";
 import { DynamicInstanceBuffer } from "../DynamicBuffer";
 import type { RenderSettings } from "../RenderSettings";
-import type { SeasonalArt } from "../SeasonalArt";
 import unitFragSrc from "../shaders/unit/unit.frag.glsl?raw";
 import unitVertSrc from "../shaders/unit/unit.vert.glsl?raw";
 import {
@@ -63,9 +86,14 @@ import {
   WARSHIP_EFFECT_BLOCK,
 } from "../utils/ColorUtils";
 import { createProgram, shaderSrc } from "../utils/GlUtils";
-import { UnitHeadings } from "./UnitHeadings";
+import {
+  friendlySonarPositions,
+  isOwnSubmarineCamouflaged,
+  isStealthHidden,
+} from "./StealthVisibility";
 
 const UNIT_ATLAS_PATH = "atlases/unit-atlas.png";
+const SPECIAL_ATLAS_PATH = "atlases/special-unit-atlas.png";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -76,19 +104,31 @@ const UNIT_ATLAS_PATH = "atlases/unit-atlas.png";
  *  they don't match header.unitTypes directly. Train resolution is
  *  handled specially in updateUnits() via trainType + loaded fields.
  */
+// MUST match the atlas layout documented at the top of this file exactly:
+// index = atlas column, one entry per column, no duplicates. The atlas is
+// 19 columns wide (247px / 13px cells); a longer list makes ATLAS_COLS
+// disagree with the texture and every sprite samples the wrong region
+// (special units rendered invisible — bug reported 2026-12-28).
 const UNIT_ORDER = [
-  UT_TRANSPORT,
-  UT_TRADE_SHIP,
-  UT_WARSHIP,
-  UT_ATOM_BOMB,
-  UT_HYDROGEN_BOMB,
-  UT_MIRV,
-  UT_SAM_MISSILE,
-  UT_SHELL,
-  UT_MIRV_WARHEAD,
-  "TrainEngine",
-  "TrainCarriage",
-  "TrainCarriageLoaded",
+  UT_TRANSPORT, // 0
+  UT_TRADE_SHIP, // 1
+  UT_WARSHIP, // 2
+  UT_ATOM_BOMB, // 3
+  UT_HYDROGEN_BOMB, // 4
+  UT_MIRV, // 5
+  UT_SAM_MISSILE, // 6
+  UT_SHELL, // 7
+  UT_MIRV_WARHEAD, // 8
+  "TrainEngine", // 9
+  "TrainCarriage", // 10
+  "TrainCarriageLoaded", // 11
+  UT_SUBMARINE, // 12
+  UT_DESTROYER, // 13
+  UT_AIRCRAFT_CARRIER, // 14
+  UT_CARRIER_PLANE, // 15
+  UT_NAVAL_MINE, // 16
+  UT_FIGHTER, // 17
+  UT_BOMBER, // 18
 ] as const;
 
 const ATLAS_COLS = UNIT_ORDER.length;
@@ -96,16 +136,40 @@ const ATLAS_COLS = UNIT_ORDER.length;
 /** Atlas column of the hydrogen bomb — drives the GPU glow halo. */
 const HYDROGEN_BOMB_COL = UNIT_ORDER.indexOf(UT_HYDROGEN_BOMB);
 
-/** Bombs, which seasonal atlases paint in their own colors (contiguous). */
-const BOMB_FIRST_COL = UNIT_ORDER.indexOf(UT_ATOM_BOMB);
-const BOMB_LAST_COL = UNIT_ORDER.indexOf(UT_MIRV);
-
 /** Atlas column of the warship — gates the warship cosmetic effect. */
 const WARSHIP_COL = UNIT_ORDER.indexOf(UT_WARSHIP);
 
 /** First atlas column of the train sprites (engine, carriage, loaded
  *  carriage are contiguous) — gates the train cosmetic effect. */
 const TRAIN_FIRST_COL = UNIT_ORDER.indexOf("TrainEngine");
+
+/** First atlas column of the special naval units (submarine, destroyer,
+ *  carrier, carrier plane, naval mine — contiguous to the atlas end).
+ *  They render enlarged with an owner ring so they read at normal zoom. */
+const SPECIAL_FIRST_COL = UNIT_ORDER.indexOf(UT_SUBMARINE);
+
+/** Atlas column of the naval mine — it renders much smaller than the other
+ *  specials (feedback 2026-12-28: at 1.9x it read as a capital ship). */
+const NAVAL_MINE_COL = UNIT_ORDER.indexOf(UT_NAVAL_MINE);
+
+/** Atlas column of the fighter (special-atlas cell 4; the bomber is
+ *  the next column, cell 5, at the full special scale). */
+const FIGHTER_COL = UNIT_ORDER.indexOf(UT_FIGHTER);
+
+/** Quad scale of the naval mine vs 1.9 for sub/destroyer/carrier/plane and
+ *  1.0 for a warship: clearly the smallest thing on the water, still
+ *  visible with its owner ring. Mirrored in unit.vert.glsl via the
+ *  NAVAL_MINE_QUAD_SCALE define (x100, shaderSrc defines are integers). */
+export const NAVAL_MINE_QUAD_SCALE = 0.8;
+/** 2.4 (was 1.9 for the old 11px icons): the detailed 31px ship sprites
+ *  need the room to read at normal zoom — hull length ≈2.0×unitSize,
+ *  well over a warship's ≈0.85 and a trade ship's ≈0.38. */
+export const SPECIAL_QUAD_SCALE = 2.4;
+/** Fighter quad scale: smaller/agiler than the capital specials — its
+ *  sprite spans ~28px of the 37px cell, so the airframe reads ~1.5×
+ *  unitSize against the bomber's ~2.0 at SPECIAL_QUAD_SCALE. Mirrored
+ *  in unit.vert.glsl via the FIGHTER_QUAD_SCALE_X100 define. */
+export const FIGHTER_QUAD_SCALE = 2.0;
 
 // ---------------------------------------------------------------------------
 // Instance data layout
@@ -117,7 +181,9 @@ const TRAIN_FIRST_COL = UNIT_ORDER.indexOf("TrainEngine");
  *   uint8 atlasIdx         —  1 byte  (atlas column 0–11)
  *   uint8 flags            —  1 byte  (0 = normal, 1 = flicker, 2 = angry, 3 = trade-friendly, 4 = retreating, 5 = flicker-untargetable)
  *   uint8 flickerHash      —  1 byte  (per-instance flicker phase offset)
- *   uint8 heading          —  1 byte  (clockwise from up, 256 = full circle; 0 unless the seasonal art turns this unit)
+ *   uint8 heading          —  1 byte  (special ships/plane only: bow
+ *                            direction as angle/2π×256, 0 = pointing up;
+ *                            0 for every other unit)
  */
 const FLOATS_PER_INSTANCE = 4;
 const BYTES_PER_INSTANCE = FLOATS_PER_INSTANCE * 4;
@@ -130,6 +196,7 @@ const FLAG_TRADE_FRIENDLY = 3;
 const FLAG_RETREATING = 4;
 const FLAG_FLICKER_UNTARGETABLE = 5;
 const FLAG_TRADE_SELF = 6;
+const FLAG_STEALTH_DIM = 7; // own/allied camouflaged submarine: slight transparency
 
 /** Atlas column indices for train sub-types (resolved from trainType + loaded) */
 const TRAIN_ENGINE_COL = UNIT_ORDER.indexOf("TrainEngine");
@@ -152,6 +219,9 @@ const MISSILE_TYPES: ReadonlySet<string> = new Set([
   UT_ATOM_BOMB,
   UT_HYDROGEN_BOMB,
   UT_MIRV,
+  UT_CARRIER_PLANE, // flies: drawn above structures like a projectile
+  UT_FIGHTER,
+  UT_BOMBER,
   UT_SAM_MISSILE,
   UT_SHELL,
   UT_MIRV_WARHEAD,
@@ -169,6 +239,116 @@ const SMOOTH_SEG_STRIDE = 5;
 export function flickerHashByte(x: number, y: number): number {
   const f = x * 0.1731 + y * 0.3179;
   return ((f - Math.floor(f)) * 255) | 0;
+}
+
+/**
+ * Bow direction for the special ship/plane sprites, which are drawn
+ * pointing up (-Y): the rotation angle θ with (sin θ, -cos θ) parallel
+ * to the movement (dx, dy), encoded as θ/2π×256 for the vertex shader.
+ * There is no heading field in the unit update, so UnitPass derives it
+ * from lastPos→pos and remembers the last one per unit while stationary.
+ */
+export function headingByte(dx: number, dy: number): number {
+  const theta = Math.atan2(dx, -dy);
+  return Math.round((theta / (2 * Math.PI)) * 256) & 0xff;
+}
+
+/**
+ * Smooth heading tracker (29/12f + 29/12h, Matheus: "o avião ainda
+ * anda girando, não anda em linha reta, anda todo troncho").
+ * Root cause: the air pathfinder steps tile by tile, randomly
+ * alternating diagonal/orthogonal steps, so the plane's tile
+ * position zigzags even on a straight flight; a heading measured
+ * over a short baseline chases that zigzag and the sprite looks
+ * crooked/spinning. Fix:
+ * - direction measured over a LONG baseline (anchor 28 tiles back
+ *   for planes, 12 for ships) so tile zigzag averages out and the
+ *   nose aligns with the overall displacement;
+ * - turn rate limited per elapsed tick (planes 0.05 rad/tick,
+ *   ships 0.04) with a small deadband, so straight flight holds a
+ *   steady heading and real course changes are wide curves;
+ * - first real displacement sets the heading directly (no slow
+ *   swing from north on spawn);
+ * - stationary units keep their last heading.
+ * Pure logic, unit-tested in tests/client/HeadingSmoothing.test.ts.
+ */
+export class HeadingSmoother {
+  private state = new Map<
+    number,
+    {
+      angle: number;
+      anchorX: number;
+      anchorY: number;
+      lastTick: number;
+      hasHeading: boolean;
+      targetAngle: number;
+    }
+  >();
+
+  /** Heading byte for a unit at (x, y) this tick. */
+  update(
+    id: number,
+    x: number,
+    y: number,
+    isPlane: boolean,
+    tick: number,
+  ): number {
+    const baseline = isPlane ? 28 : 8;
+    const turnRate = isPlane ? 0.05 : 0.09; // rad per tick; ships track travel closely (29/12k)
+    let s = this.state.get(id);
+    if (s === undefined) {
+      s = {
+        angle: 0,
+        anchorX: x,
+        anchorY: y,
+        lastTick: tick,
+        hasHeading: false,
+        targetAngle: 0,
+      };
+      this.state.set(id, s);
+      return 0;
+    }
+    if (tick === s.lastTick) {
+      return Math.round((s.angle / (2 * Math.PI)) * 256) & 0xff;
+    }
+    const elapsed = Math.max(1, tick - s.lastTick);
+    s.lastTick = tick;
+    const dx = x - s.anchorX;
+    const dy = y - s.anchorY;
+    const dist = Math.hypot(dx, dy);
+    if (dist >= baseline) {
+      s.targetAngle = Math.atan2(dx, -dy);
+      if (!s.hasHeading) {
+        s.angle = s.targetAngle;
+        s.hasHeading = true;
+      }
+      // Slide the anchor so it stays ~baseline/2 behind: direction
+      // keeps averaging recent travel without lagging a real turn.
+      const keep = baseline / 2 / dist;
+      s.anchorX = x - dx * keep;
+      s.anchorY = y - dy * keep;
+    }
+    // Turn toward the target EVERY tick (not only on baseline
+    // crossings) so the sprite rotates in small even steps instead
+    // of jumping a few heading bytes every few ticks.
+    if (s.hasHeading) {
+      let delta = s.targetAngle - s.angle;
+      while (delta > Math.PI) delta -= 2 * Math.PI;
+      while (delta < -Math.PI) delta += 2 * Math.PI;
+      if (Math.abs(delta) > 0.01) {
+        const maxTurn = turnRate * elapsed;
+        s.angle += Math.max(-maxTurn, Math.min(maxTurn, delta));
+      }
+    }
+    return Math.round((s.angle / (2 * Math.PI)) * 256) & 0xff;
+  }
+
+  forgetMissing(ids: Set<number>): void {
+    if (this.state.size <= 512) return;
+    for (const id of this.state.keys()) {
+      if (!ids.has(id)) this.state.delete(id);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -194,7 +374,7 @@ function createUnitVao(
   gl.vertexAttribPointer(1, 3, gl.FLOAT, false, BYTES_PER_INSTANCE, 0);
   gl.vertexAttribDivisor(1, 1);
 
-  // Attribute 2: per-instance (atlasIdx, flags, flickerHash, heading) — 4 uint8s at offset 12, converted to float
+  // Attribute 2: per-instance (atlasIdx, flags, flickerHash, pad) — 4 uint8s at offset 12, converted to float
   gl.enableVertexAttribArray(2);
   gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, false, BYTES_PER_INSTANCE, 12);
   gl.vertexAttribDivisor(2, 1);
@@ -226,7 +406,6 @@ export class UnitPass {
   private uHBombGlowStrength: WebGLUniformLocation;
   private uHBombGlowInner: WebGLUniformLocation;
   private uUntargetableAlpha: WebGLUniformLocation;
-  private uPaintedArt: WebGLUniformLocation;
 
   private affiliationTex: WebGLTexture | null = null;
   private altView = false;
@@ -247,22 +426,17 @@ export class UnitPass {
   private smoothSegs: number[] = [];
   private lastUnitsUpdateMs = 0;
 
-  // Seasonal units that face their travel: (instanceIdx, unit id) pairs
-  // recorded each tick, turned per frame in drawMissiles.
-  private pointedUnits: ReadonlySet<string> = new Set();
-  private headings = new UnitHeadings();
-  private headingSlots: number[] = [];
-
   /** Simulation tick duration in ms (Config.msPerTick). */
   private tickIntervalMs: number;
+  private sonarRange: number;
 
   private quadBuf: WebGLBuffer;
   private paletteTex: WebGLTexture;
   private effectTex: WebGLTexture;
   private atlasTex: WebGLTexture;
-  /** The loaded atlas is a seasonal one, whose bombs are painted. */
-  private paintedArt = false;
-
+  private specialAtlasTex: WebGLTexture;
+  /** Smoothed headings for special ships/planes (29/12f). */
+  private headingSmoother = new HeadingSmoother();
   /** Render frame counter received from renderer — drives uTick shader uniform and flicker effects */
   private frameTick = 0;
   /** Last game engine tick received for smoothing calculation resets */
@@ -287,7 +461,6 @@ export class UnitPass {
     effectTex: WebGLTexture,
     settings: RenderSettings,
     config: Config,
-    seasonal?: SeasonalArt,
   ) {
     this.gl = gl;
     this.settings = settings;
@@ -295,26 +468,36 @@ export class UnitPass {
     this.paletteTex = paletteTex;
     this.effectTex = effectTex;
     this.tickIntervalMs = config.msPerTick();
+    this.sonarRange = config.destroyerSonarRange();
 
-    // Build unitType string → atlas column mapping
-    for (let i = 0; i < header.unitTypes.length; i++) {
-      const col = UNIT_ORDER.indexOf(
-        header.unitTypes[i] as (typeof UNIT_ORDER)[number],
-      );
-      if (col >= 0) {
-        this.typeToAtlasCol.set(header.unitTypes[i], col);
-      }
+    // Build unitType string → atlas column mapping from UNIT_ORDER itself,
+    // not only from header.unitTypes: a type missing from the header was
+    // silently skipped in updateUnits and rendered invisible (special
+    // naval units, bug reported 2026-12-28). Synthetic train names are
+    // resolved specially in updateUnits and never match a real unitType.
+    for (let col = 0; col < UNIT_ORDER.length; col++) {
+      this.typeToAtlasCol.set(UNIT_ORDER[col], col);
     }
 
     // Compile shaders
     this.program = createProgram(
       gl,
-      shaderSrc(unitVertSrc, { ATLAS_COLS, HYDROGEN_BOMB_COL }),
+      shaderSrc(unitVertSrc, {
+        ATLAS_COLS,
+        HYDROGEN_BOMB_COL,
+        SPECIAL_FIRST_COL,
+        NAVAL_MINE_COL,
+        FIGHTER_COL,
+        NAVAL_MINE_QUAD_SCALE_X100: Math.round(NAVAL_MINE_QUAD_SCALE * 100),
+        FIGHTER_QUAD_SCALE_X100: Math.round(FIGHTER_QUAD_SCALE * 100),
+        SPECIAL_QUAD_SCALE_X100: Math.round(SPECIAL_QUAD_SCALE * 100),
+      }),
       shaderSrc(unitFragSrc, {
         PALETTE_SIZE: getPaletteSize(),
         ATLAS_COLS,
-        BOMB_FIRST_COL,
-        BOMB_LAST_COL,
+        SPECIAL_FIRST_COL,
+        NAVAL_MINE_COL,
+        TRAIN_LAST_COL: TRAIN_FIRST_COL + 2,
         WARSHIP_COL,
         WARSHIP_EFFECT_ROW_BASE: WARSHIP_EFFECT_BLOCK * MAX_TRAIL_COLORS,
         TRAIN_FIRST_COL,
@@ -352,7 +535,6 @@ export class UnitPass {
       this.program,
       "uUntargetableAlpha",
     )!;
-    this.uPaintedArt = gl.getUniformLocation(this.program, "uPaintedArt")!;
 
     // Texture unit bindings
     gl.useProgram(this.program);
@@ -360,29 +542,18 @@ export class UnitPass {
     gl.uniform1i(gl.getUniformLocation(this.program, "uAtlas"), 1);
     gl.uniform1i(gl.getUniformLocation(this.program, "uAffiliation"), 2);
     gl.uniform1i(gl.getUniformLocation(this.program, "uEffect"), 3);
+    gl.uniform1i(gl.getUniformLocation(this.program, "uSpecialAtlas"), 4);
 
-    // Create placeholder atlas texture (1x1 gray pixel)
-    this.atlasTex = gl.createTexture()!;
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA,
-      1,
-      1,
-      0,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      new Uint8Array([128, 128, 128, 255]),
-    );
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    // Placeholder atlas textures (1x1 gray pixel) until the PNGs decode.
+    // NEAREST is load-bearing: LINEAR would blend the 70/130/180 gray
+    // bands into each other and the fragment shader would recolor the
+    // blend as a different band.
+    this.atlasTex = this.placeholderTex(gl.TEXTURE1);
+    this.specialAtlasTex = this.placeholderTex(gl.TEXTURE4);
 
-    // Start async atlas build
-    void this.loadAtlas(seasonal);
+    // Start async atlas loads
+    void this.loadAtlas(UNIT_ATLAS_PATH, this.atlasTex, gl.TEXTURE1);
+    void this.loadAtlas(SPECIAL_ATLAS_PATH, this.specialAtlasTex, gl.TEXTURE4);
 
     // --- Shared quad buffer ---
     this.quadBuf = gl.createBuffer()!;
@@ -416,23 +587,42 @@ export class UnitPass {
 
   private isDisposed = false;
 
-  private async loadAtlas(seasonal?: SeasonalArt): Promise<void> {
+  private placeholderTex(unit: number): WebGLTexture {
+    const gl = this.gl;
+    const tex = gl.createTexture()!;
+    gl.activeTexture(unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array([128, 128, 128, 255]),
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+
+  private async loadAtlas(
+    path: string,
+    tex: WebGLTexture,
+    unit: number,
+  ): Promise<void> {
     const img = new Image();
     img.crossOrigin = "anonymous";
-    img.src = assetUrl(seasonal?.unitAtlasPath ?? UNIT_ATLAS_PATH);
-    try {
-      await img.decode();
-    } catch (e) {
-      if (this.isDisposed) return;
-      if (!seasonal) throw e;
-      console.warn("Failed to load seasonal unit atlas:", e);
-      return this.loadAtlas();
-    }
+    img.src = assetUrl(path);
+    await img.decode();
     if (this.isDisposed) return;
-    this.paintedArt = seasonal !== undefined;
-    this.pointedUnits = seasonal?.pointedUnits ?? new Set();
     const gl = this.gl;
-    gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);
+    gl.activeTexture(unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -444,6 +634,7 @@ export class UnitPass {
     ownerID: number,
     atlasIdx: number,
     flags: number,
+    heading = 0,
   ): void {
     this.groundBuf.ensureCapacity(this.groundCount + 1);
     const off = this.groundCount * FLOATS_PER_INSTANCE;
@@ -454,6 +645,7 @@ export class UnitPass {
     this.groundBuf.uint8[byteOff + 12] = atlasIdx;
     this.groundBuf.uint8[byteOff + 13] = flags;
     this.groundBuf.uint8[byteOff + 14] = flickerHashByte(x, y);
+    this.groundBuf.uint8[byteOff + 15] = heading;
     this.groundCount++;
   }
 
@@ -463,6 +655,7 @@ export class UnitPass {
     ownerID: number,
     atlasIdx: number,
     flags: number,
+    heading = 0,
   ): void {
     this.missileBuf.ensureCapacity(this.missileCount + 1);
     const off = this.missileCount * FLOATS_PER_INSTANCE;
@@ -473,7 +666,7 @@ export class UnitPass {
     this.missileBuf.uint8[byteOff + 12] = atlasIdx;
     this.missileBuf.uint8[byteOff + 13] = flags;
     this.missileBuf.uint8[byteOff + 14] = flickerHashByte(x, y);
-    this.missileBuf.uint8[byteOff + 15] = 0; // heading, see applyHeadings
+    this.missileBuf.uint8[byteOff + 15] = heading;
     this.missileCount++;
   }
 
@@ -489,10 +682,20 @@ export class UnitPass {
     this.groundCount = 0;
     this.missileCount = 0;
     this.smoothSegs.length = 0;
-    this.headingSlots.length = 0;
+
+    // Friendly destroyer positions for the stealth (sonar) check.
+    const sonarPositions = friendlySonarPositions(
+      units,
+      this.localPlayerID,
+      this.friendlyOwners,
+      this.mapW,
+    );
 
     for (const unit of units.values()) {
       if (!unit.isActive || unit.waitTicks > 0) continue;
+      // Parked plane: invisible over its base, no giant sprite
+      // (Matheus 2026-12-29). Slots show on the bar/hover instead.
+      if (unit.dockedAircraft) continue;
 
       let atlasIdx = this.typeToAtlasCol.get(unit.unitType);
 
@@ -510,6 +713,22 @@ export class UnitPass {
       }
 
       if (atlasIdx === undefined) continue;
+
+      // Stealth: an enemy submarine/mine is not drawn at all unless a
+      // friendly destroyer's sonar covers it or it fired recently.
+      if (
+        isStealthHidden(
+          unit,
+          sonarPositions,
+          this.sonarRange,
+          this.localPlayerID,
+          this.friendlyOwners,
+          this.mapW,
+          gameTick,
+        )
+      ) {
+        continue;
+      }
 
       const isRetreatingWarship =
         unit.unitType === UT_WARSHIP && unit.retreating;
@@ -545,7 +764,18 @@ export class UnitPass {
       }
 
       let flags = FLAG_NORMAL;
-      if (tradeFlag !== FLAG_NORMAL) {
+      if (
+        isOwnSubmarineCamouflaged(
+          unit,
+          this.localPlayerID,
+          this.friendlyOwners,
+          gameTick,
+        )
+      ) {
+        // Own/allied submarine submerged: slightly transparent so the
+        // owner can tell it is camouflaged; full opacity while revealed.
+        flags = FLAG_STEALTH_DIM;
+      } else if (tradeFlag !== FLAG_NORMAL) {
         flags = tradeFlag;
       } else if (isRetreatingWarship) {
         flags = FLAG_RETREATING;
@@ -560,13 +790,26 @@ export class UnitPass {
       const x = unit.pos % this.mapW;
       const y = (unit.pos - x) / this.mapW;
 
+      // Special ships/planes rotate to their heading (cols 12–15 and
+      // 17–18; the mine is rotationally symmetric and stays put).
+      // Derived from the last step; a stationary unit keeps its
+      // previous bow/nose direction.
+      let heading = 0;
+      if (atlasIdx >= SPECIAL_FIRST_COL && atlasIdx !== NAVAL_MINE_COL) {
+        const isPlane =
+          unit.unitType === UT_CARRIER_PLANE ||
+          unit.unitType === UT_FIGHTER ||
+          unit.unitType === UT_BOMBER;
+        heading = this.headingSmoother.update(
+          unit.id,
+          x,
+          y,
+          isPlane,
+          gameTick,
+        );
+      }
+
       if (isMissile) {
-        if (this.pointedUnits.has(unit.unitType)) {
-          const lx = unit.lastPos % this.mapW;
-          const ly = (unit.lastPos - lx) / this.mapW;
-          this.headings.update(unit.id, x - lx, y - ly, gameTick);
-          this.headingSlots.push(this.missileCount, unit.id);
-        }
         if (
           SMOOTHED_NUKE_TYPES.has(unit.unitType) &&
           unit.lastPos !== unit.pos
@@ -575,7 +818,7 @@ export class UnitPass {
           const ly = (unit.lastPos - lx) / this.mapW;
           this.smoothSegs.push(this.missileCount, lx, ly, x, y);
         }
-        this.emitMissile(x, y, unit.ownerID, atlasIdx, flags);
+        this.emitMissile(x, y, unit.ownerID, atlasIdx, flags, heading);
 
         // Shells emit a second instance at lastPos (2-pixel trail effect)
         if (unit.unitType === UT_SHELL && unit.lastPos !== unit.pos) {
@@ -584,12 +827,10 @@ export class UnitPass {
           this.emitMissile(lx, ly, unit.ownerID, atlasIdx, flags);
         }
       } else {
-        this.emitGround(x, y, unit.ownerID, atlasIdx, flags);
+        this.emitGround(x, y, unit.ownerID, atlasIdx, flags, heading);
       }
     }
-    this.headings.prune(gameTick);
-    this.applyHeadings(0);
-
+    this.headingSmoother.forgetMissing(new Set(units.keys()));
     const gl = this.gl;
     if (this.groundCount > 0) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.groundBuf.buffer);
@@ -642,7 +883,6 @@ export class UnitPass {
     gl.uniform1f(this.uFlickerSpeed, us.flickerSpeed);
     gl.uniform3f(this.uAngryColor, us.angryR, us.angryG, us.angryB);
     gl.uniform1i(this.uAltView, this.altView ? 1 : 0);
-    gl.uniform1i(this.uPaintedArt, this.paintedArt ? 1 : 0);
     const af = this.settings.affiliation;
     gl.uniform3f(this.uSelfColor, af.selfR, af.selfG, af.selfB);
     gl.uniform3f(this.uAllyColor, af.allyR, af.allyG, af.allyB);
@@ -670,6 +910,9 @@ export class UnitPass {
 
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, this.effectTex);
+
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, this.specialAtlasTex);
   }
 
   /** Draw ground/sea units (boats, trains). Render below structures. */
@@ -684,7 +927,6 @@ export class UnitPass {
   /** Draw missiles/projectiles (nukes, shells, SAM, MIRV warheads). Render above structures. */
   drawMissiles(cameraMatrix: Float32Array): void {
     if (this.missileCount === 0) return;
-    this.applyHeadings(this.tickProgress());
     this.applyMissileSmoothing();
     this.bindProgram(cameraMatrix);
     const gl = this.gl;
@@ -698,16 +940,6 @@ export class UnitPass {
       1,
       (performance.now() - this.lastUnitsUpdateMs) / this.tickIntervalMs,
     );
-  }
-
-  /** Write headings into the missile buffer. Moving units are re-uploaded by
-   *  applyMissileSmoothing; still ones aren't turning. */
-  private applyHeadings(alpha: number): void {
-    const slots = this.headingSlots;
-    for (let i = 0; i < slots.length; i += 2) {
-      this.missileBuf.uint8[slots[i] * BYTES_PER_INSTANCE + 15] =
-        this.headings.byte(slots[i + 1], alpha);
-    }
   }
 
   /** Lerp smoothed nukes lastPos→pos by wall-clock progress through the
@@ -743,5 +975,6 @@ export class UnitPass {
     gl.deleteVertexArray(this.groundVao);
     gl.deleteVertexArray(this.missileVao);
     gl.deleteTexture(this.atlasTex);
+    gl.deleteTexture(this.specialAtlasTex);
   }
 }

@@ -68,7 +68,8 @@ export class MapLayerPass {
 
     // Layer RGBA texture from the ImageBitmap. Uses mipmapping for smooth
     // downsampling and drastically reduced GPU texture cache misses when zoomed out.
-    // Mag filter is kept at NEAREST to preserve crisp pixels when zoomed in.
+    // Mag filter is LINEAR so the layer art blends smoothly when zoomed in
+    // instead of showing per-pixel steps (matching the terrain pass).
     this.layerTex = createTexture2D(gl, {
       width: image.width,
       height: image.height,
@@ -87,7 +88,7 @@ export class MapLayerPass {
       gl.TEXTURE_MIN_FILTER,
       gl.LINEAR_MIPMAP_LINEAR,
     );
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
 
     // Destroyed-mask texture (R8UI, one byte per tile). Starts all-zero.
     // Non-nukeable layers never destroy tiles, so a 1x1 placeholder texture
@@ -242,7 +243,7 @@ export class MapLayerPass {
       gl.TEXTURE_MIN_FILTER,
       gl.LINEAR_MIPMAP_LINEAR,
     );
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     // Re-upload destroyed mask.
     gl.deleteTexture(this.destroyedTex);
     this.destroyedTex = createTexture2D(gl, {

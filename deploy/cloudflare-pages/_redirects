@@ -1,0 +1,2 @@
+# SPA fallback: rotas do cliente (/game/<id>, /player/<id>) servem o shell.
+/* /index.html 200

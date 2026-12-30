@@ -1,9 +1,23 @@
 @import "tailwindcss";
-@import "./halloween.css";
-@import "./christmas.css";
 @import "./styles/hud/tokens.css";
 @import "./styles/hud/utilities.css";
 @import "./styles/components/deluxe-offer.css";
+
+/* Conquista Continental: the menu backdrop is a clean deep-navy/teal
+   gradient. The base game's hex-grid world map and logo layers are hidden
+   (no honeycomb look). */
+#hex-grid {
+  background:
+    radial-gradient(
+      120% 90% at 50% 0%,
+      rgba(20, 184, 166, 0.14),
+      transparent 55%
+    ),
+    linear-gradient(180deg, #0a1a24 0%, #07131c 55%, #050e14 100%);
+}
+#hex-grid > div {
+  display: none;
+}
 
 @custom-variant dark (&:where(.dark, .dark *));
 @custom-variant hover (&:hover);
@@ -36,34 +50,37 @@
   --default-transition-duration: 100ms;
   --font-display: "OpenFront", Inter, Arial, sans-serif;
 
-  /* Openfront.io brand palette — see Openfront_Brand_Guidelines.pdf §4 */
-  --color-malibu-blue: #0084d1;
-  --color-aquarius: #3fa9f5;
+  /* Conquista Continental palette: deep petrol surfaces, teal accents
+     (same identity as the home modes, diplomacy panel and general card).
+     Token names kept from the base game so every component follows. */
+  --color-malibu-blue: #0d9488;
+  --color-aquarius: #2dd4bf;
   --color-dawn-blue: #cccccc;
   --color-bright-white: #ffffff;
-  --color-bright-blue: #1e90ff;
+  --color-bright-blue: #14b8a6;
 
   /* Openfront Masters sub-brand */
   --color-cyber-yellow: #ffd700;
   --color-limestone: #999999;
 
   /* Background & decorative — not for standalone UI use */
-  --color-deep-navy: #0a1628;
-  --color-hex-cyan: #00c8ff;
+  --color-deep-navy: #0b1a24;
+  --color-hex-cyan: #2dd4bf;
   --color-frame-orange: #f97316;
 
   /* App-specific surface colors */
-  --color-surface: #0a1628;
+  --color-surface: #0b1a24;
 
-  --shadow-malibu-blue: 0 0 15px rgba(0, 132, 209, 0.2);
-  --shadow-malibu-blue-soft: 0 0 12px rgba(0, 132, 209, 0.2);
-  --shadow-malibu-blue-strong: 0 0 15px rgba(0, 132, 209, 0.3);
-  --shadow-malibu-blue-pill: 0 0 6px rgba(0, 132, 209, 0.35);
-  --shadow-malibu-blue-ring-sm: 0 0 0 4px rgba(0, 132, 209, 0.2);
-  --shadow-malibu-blue-ring-lg: 0 0 0 6px rgba(0, 132, 209, 0.3);
-  --shadow-lobby-card-hover: 0 0 0 2px #0084d1, 0 0 20px rgba(0, 132, 209, 0.5);
+  --shadow-malibu-blue: 0 0 15px rgba(20, 184, 166, 0.2);
+  --shadow-malibu-blue-soft: 0 0 12px rgba(20, 184, 166, 0.2);
+  --shadow-malibu-blue-strong: 0 0 15px rgba(20, 184, 166, 0.3);
+  --shadow-malibu-blue-pill: 0 0 6px rgba(20, 184, 166, 0.35);
+  --shadow-malibu-blue-ring-sm: 0 0 0 4px rgba(20, 184, 166, 0.2);
+  --shadow-malibu-blue-ring-lg: 0 0 0 6px rgba(20, 184, 166, 0.3);
+  --shadow-lobby-card-hover:
+    0 0 0 2px #0d9488, 0 0 20px rgba(20, 184, 166, 0.5);
   --shadow-action-card-hover:
-    0 0 0 1px #0084d1, 0 0 12px rgba(0, 132, 209, 0.35);
+    0 0 0 1px #0d9488, 0 0 12px rgba(20, 184, 166, 0.35);
 }
 
 /* Reduce motion stills Tailwind's loops. Tailwind declares its theme on

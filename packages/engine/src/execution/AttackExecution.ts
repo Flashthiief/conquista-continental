@@ -113,6 +113,25 @@ export class AttackExecution implements Execution {
       }
     }
 
+    // STRONG DIPLOMACY GATE — birth shield / war declaration. Runs before
+    // troops are removed, so a blocked attempt costs nothing; the first
+    // attempt against a real player declares war and is itself blocked
+    // for the warning window. Tribes/neutral land pass through.
+    if (this.target.isPlayer()) {
+      const attempt = mg.attemptDiplomaticAttack(
+        this._owner,
+        this.target as Player,
+      );
+      if (attempt !== "allowed" && attempt !== "betrayal") {
+        if (!this.removeTroops && this.startTroops !== null) {
+          // Boat landing troops were already taken from the owner.
+          this._owner.addTroops(this.startTroops);
+        }
+        this.active = false;
+        return;
+      }
+    }
+
     if (this.target && this.target.isPlayer()) {
       const targetPlayer = this.target as Player;
       if (
@@ -388,6 +407,7 @@ export class AttackExecution implements Execution {
       attacker: {
         type: this._owner.type(),
         numTiles: this._owner.numTilesOwned(),
+        generalAttackPercent: this._owner.generalEffects().attackPercent,
       },
       defender:
         defender === null
@@ -397,6 +417,7 @@ export class AttackExecution implements Execution {
               numTiles: defender.numTilesOwned(),
               troops: defender.troops(),
               isTraitor: defender.isTraitor(),
+              generalDefensePercent: defender.generalEffects().defensePercent,
               isDisconnectedTeammate:
                 defender.isDisconnected() && this._owner.isOnSameTeam(defender),
             },

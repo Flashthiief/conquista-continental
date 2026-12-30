@@ -36,6 +36,7 @@ import { DonateTroopsExecution } from "../DonateTroopExecution";
 import { TransportShipExecution } from "../TransportShipExecution";
 import { AiAttackBehavior, BoatRoute } from "../utils/AiAttackBehavior";
 import { planBotAttacks, walledInBots } from "./BotAnnexation";
+import { warTargetScore } from "./DiplomacyStrategy";
 import { NationAllianceBehavior } from "./NationAllianceBehavior";
 import {
   EMOJI_ASSIST_ACCEPT,
@@ -607,6 +608,17 @@ export class NationAttackBehavior extends AiAttackBehavior {
       );
     };
 
+    // Strong diplomacy (fatia 3): prefer the target the strategic
+    // layer points at — the runaway leader, a known traitor, or
+    // whoever betrayed us — over a merely weak neighbor, and spare
+    // fellow non-leaders while a leader runs away (their score is
+    // pushed down, so this only fires for a clear diplomatic target).
+    const diplomatic = (): boolean => {
+      if (!this.game.config().strongDiplomacy()) return false;
+      const target = pick((enemies) => this.findDiplomaticTarget(enemies));
+      return target !== null ? this.sendAttack(target) : false;
+    };
+
     // Return strategies in order based on difficulty
     // Easy nations get the dumbest order, impossible nations get the smartest order
     // Medium and up retaliate in attackBestTarget, ahead of the ratio checks
@@ -617,14 +629,14 @@ export class NationAttackBehavior extends AiAttackBehavior {
         return [nuked, bots, retaliate, assist, betray, hated, weakest];
       case Difficulty.Medium:
         // prettier-ignore
-        return [bots, nuked, assist, betray, hated, afk, traitor, crown, weakest, island, donate];
+        return [bots, nuked, assist, betray, hated, afk, traitor, crown, diplomatic, weakest, island, donate];
       case Difficulty.Hard:
         // Strong veryWeak and juicy strats after the distracting hated strat, to make the nations weaker than impossible
         // prettier-ignore
-        return [bots, assist, betray, nuked, traitor, afk, hated, veryWeak, rich, juicy, victim, crown, weakest, island, donate];
+        return [bots, assist, betray, nuked, traitor, afk, hated, veryWeak, rich, juicy, victim, crown, diplomatic, weakest, island, donate];
       case Difficulty.Impossible:
         // prettier-ignore
-        return [bots, veryWeak, betray, assist, victim, crown, traitor, rich, juicy, afk, nuked, hated, weakest, island, donate];
+        return [bots, veryWeak, betray, assist, victim, crown, traitor, diplomatic, rich, juicy, afk, nuked, hated, weakest, island, donate];
       default:
         assertNever(difficulty);
     }
@@ -1117,6 +1129,25 @@ export class NationAttackBehavior extends AiAttackBehavior {
     return candidates.find((p) => this.canReach(p)) ?? null;
   }
 
+  // Best diplomatic war target among enemies (see warTargetScore):
+  // score >= 4 means leader/traitor/betrayer, not just a weak neighbor.
+  private findDiplomaticTarget(enemies: Player[]): Player | null {
+    let best: Player | null = null;
+    let bestScore = 3;
+    for (const enemy of enemies) {
+      if (enemy.type() === PlayerType.Bot) continue;
+      if (this.isFFA() && enemy.troops() >= this.player.troops() * 1.2) {
+        continue;
+      }
+      const score = warTargetScore(this.game, this.player, enemy);
+      if (score > bestScore) {
+        best = enemy;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
   private findNearestIslandEnemy(): Player | null {
     if (this.game.config().isUnitDisabled(UnitType.TransportShip)) {
       return null;
@@ -1215,11 +1246,39 @@ export class NationAttackBehavior extends AiAttackBehavior {
   }
 
   override shouldAttack(other: Player | TerraNullius): boolean {
+    // Strong diplomacy: never waste an attack on a birth-shielded player
+    // or during a war-declaration warning window. At peace we still
+    // attack: the attempt itself is the declaration, and the engine
+    // blocks it until the window passes.
+    if (
+      other.isPlayer() &&
+      (other.type() === PlayerType.Human || other.type() === PlayerType.Nation)
+    ) {
+      if (this.game.isBirthShieldProtected(other)) return false;
+      // Never break a non-aggression treaty by routine attack: the
+      // gate would charge heavy reputation for it (fatia 3).
+      if (this.game.treatyState(this.player, other) !== null) return false;
+      const war = this.game.warState(this.player, other);
+      // Inside a warning window we normally hold — except against
+      // a traitor exposed for betrayal (or our own betrayer): the
+      // shield fell for everyone, the attack lands immediately.
+      if (
+        war !== null &&
+        !war.active &&
+        !this.game.isBetrayalExposed(other) &&
+        !this.game.hasBetrayalRetaliation(this.player, other)
+      ) {
+        return false;
+      }
+    }
     if (
       // Always attack Terra Nullius, non-humans and traitors
       other.isPlayer() === false ||
       other.type() !== PlayerType.Human ||
       other.isTraitor() ||
+      // An exposed traitor is fair game even for a human on low
+      // difficulties: no warning, no reputation cost (2026-12-29).
+      this.game.isBetrayalExposed(other) ||
       // Always attack in an HvN game
       this.game.config().gameConfig().playerTeams === HumansVsNations
     ) {
@@ -1778,12 +1837,14 @@ export class NationAttackBehavior extends AiAttackBehavior {
         attacker: {
           type: this.player.type(),
           numTiles: this.player.numTilesOwned(),
+          generalAttackPercent: this.player.generalEffects().attackPercent,
         },
         defender: {
           type: bot.type(),
           numTiles: bot.numTilesOwned(),
           troops: bot.troops(),
           isTraitor: bot.isTraitor(),
+          generalDefensePercent: bot.generalEffects().defensePercent,
           isDisconnectedTeammate: false,
         },
         defenderHasDefensePost: false,

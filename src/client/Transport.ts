@@ -7,6 +7,10 @@ import {
   Tick,
   UnitType,
 } from "@openfront/engine-api/game/GameTypes";
+import type {
+  GeneralClass,
+  GeneralTalent,
+} from "@openfront/engine-api/game/GameUpdates";
 import {
   AllPlayersStats,
   ClientID,
@@ -100,6 +104,55 @@ export class SendAllianceRejectIntentEvent implements GameEvent {
 
 export class SendAllianceExtensionIntentEvent implements GameEvent {
   constructor(public readonly recipient: PlayerView) {}
+}
+
+/** Strong diplomacy (fatia 2): declare war / peace offers from the panel. */
+export class SendDeclareWarIntentEvent implements GameEvent {
+  constructor(public readonly recipient: PlayerView) {}
+}
+
+export class SendProposePeaceIntentEvent implements GameEvent {
+  constructor(public readonly recipient: PlayerView) {}
+}
+
+export class SendAcceptPeaceIntentEvent implements GameEvent {
+  constructor(public readonly proposer: PlayerView) {}
+}
+
+export class SendRejectPeaceIntentEvent implements GameEvent {
+  constructor(public readonly proposer: PlayerView) {}
+}
+
+/** Strong diplomacy (fatia 3): non-aggression treaty offers. */
+export class SendProposeTreatyIntentEvent implements GameEvent {
+  constructor(public readonly recipient: PlayerView) {}
+}
+
+export class SendAcceptTreatyIntentEvent implements GameEvent {
+  constructor(public readonly proposer: PlayerView) {}
+}
+
+export class SendRejectTreatyIntentEvent implements GameEvent {
+  constructor(public readonly proposer: PlayerView) {}
+}
+
+/** Strong diplomacy (fechamento): ultimatum issue/pay/refuse. */
+export class SendIssueUltimatumIntentEvent implements GameEvent {
+  constructor(public readonly recipient: PlayerView) {}
+}
+export class SendAcceptUltimatumIntentEvent implements GameEvent {
+  constructor(public readonly issuer: PlayerView) {}
+}
+export class SendRejectUltimatumIntentEvent implements GameEvent {
+  constructor(public readonly issuer: PlayerView) {}
+}
+
+/** General (fatia 4): pick class once / one talent per level. */
+export class SendChooseGeneralClassIntentEvent implements GameEvent {
+  constructor(public readonly generalClass: GeneralClass) {}
+}
+export class SendChooseGeneralTalentIntentEvent implements GameEvent {
+  constructor(public readonly talent: GeneralTalent) {}
 }
 
 /**
@@ -256,6 +309,49 @@ export class MoveWarshipIntentEvent implements GameEvent {
   ) {}
 }
 
+export class SpecialAttackIntentEvent implements GameEvent {
+  constructor(
+    public readonly unitId: number,
+    public readonly targetUnitId: number,
+  ) {}
+}
+
+// Destroyer plants a naval mine at the clicked water tile (it sails
+// there and plants within range of itself). Mines are no longer built
+// at a port; cost/cooldown are engine-enforced and shown on the button.
+export class PlantMineIntentEvent implements GameEvent {
+  constructor(
+    public readonly unitId: number,
+    public readonly tile?: number,
+  ) {}
+}
+
+// Build a paid replacement plane on a carrier's deck (finite wing).
+export class BuildCarrierPlaneIntentEvent implements GameEvent {
+  constructor(public readonly unitId: number) {}
+}
+
+// Toggle a destroyer's defensive-line station (2026-12-29).
+export class DefensiveLineIntentEvent implements GameEvent {
+  constructor(public readonly unitId: number) {}
+}
+
+// Toggle fighter escort on a bomber (2026-12-29).
+export class EscortToggleIntentEvent implements GameEvent {
+  constructor(public readonly unitId: number) {}
+}
+
+// Destroyer launches an atom bomb at the clicked tile, within its
+// limited range (200 tiles; a silo is global). Cost (1.5M),
+// per-destroyer cooldown (60s at level 1, faster at higher naval level), range and the diplomacy gate are
+// engine-enforced in DestroyerNukeExecution.
+export class DestroyerNukeIntentEvent implements GameEvent {
+  constructor(
+    public readonly unitId: number,
+    public readonly tile: number,
+  ) {}
+}
+
 // One-shot marker that this lobby has already sent us to a sibling, so a
 // redirect can never become a bounce.
 const poolRedirectLatch = (gameID: string) => `pool-redirect:${gameID}`;
@@ -339,6 +435,45 @@ export class Transport {
     this.subscribe(SendBreakAllianceIntentEvent, (e) =>
       this.onBreakAllianceRequestUIEvent(e),
     );
+    this.subscribe(SendDeclareWarIntentEvent, (e) =>
+      this.sendIntent({ type: "declareWar", recipient: e.recipient.id() }),
+    );
+    this.subscribe(SendProposePeaceIntentEvent, (e) =>
+      this.sendIntent({ type: "proposePeace", recipient: e.recipient.id() }),
+    );
+    this.subscribe(SendAcceptPeaceIntentEvent, (e) =>
+      this.sendIntent({ type: "acceptPeace", proposer: e.proposer.id() }),
+    );
+    this.subscribe(SendRejectPeaceIntentEvent, (e) =>
+      this.sendIntent({ type: "rejectPeace", proposer: e.proposer.id() }),
+    );
+    this.subscribe(SendProposeTreatyIntentEvent, (e) =>
+      this.sendIntent({ type: "proposeTreaty", recipient: e.recipient.id() }),
+    );
+    this.subscribe(SendAcceptTreatyIntentEvent, (e) =>
+      this.sendIntent({ type: "acceptTreaty", proposer: e.proposer.id() }),
+    );
+    this.subscribe(SendRejectTreatyIntentEvent, (e) =>
+      this.sendIntent({ type: "rejectTreaty", proposer: e.proposer.id() }),
+    );
+    this.subscribe(SendIssueUltimatumIntentEvent, (e) =>
+      this.sendIntent({ type: "issueUltimatum", recipient: e.recipient.id() }),
+    );
+    this.subscribe(SendAcceptUltimatumIntentEvent, (e) =>
+      this.sendIntent({ type: "acceptUltimatum", issuer: e.issuer.id() }),
+    );
+    this.subscribe(SendRejectUltimatumIntentEvent, (e) =>
+      this.sendIntent({ type: "rejectUltimatum", issuer: e.issuer.id() }),
+    );
+    this.subscribe(SendChooseGeneralClassIntentEvent, (e) =>
+      this.sendIntent({
+        type: "chooseGeneralClass",
+        generalClass: e.generalClass,
+      }),
+    );
+    this.subscribe(SendChooseGeneralTalentIntentEvent, (e) =>
+      this.sendIntent({ type: "chooseGeneralTalent", talent: e.talent }),
+    );
     this.subscribe(SetIntentGateEvent, (e) => (this.intentGate = e.gate));
     this.subscribe(SendSpawnIntentEvent, (e) => this.onSendSpawnIntentEvent(e));
     this.subscribe(SendAttackIntentEvent, (e) => this.onSendAttackIntent(e));
@@ -381,6 +516,36 @@ export class Transport {
 
     this.subscribe(MoveWarshipIntentEvent, (e) => {
       this.onMoveWarshipEvent(e);
+    });
+    this.subscribe(SpecialAttackIntentEvent, (e) => {
+      this.sendIntent({
+        type: "special_attack",
+        unitId: e.unitId,
+        targetUnitId: e.targetUnitId,
+      });
+    });
+    this.subscribe(PlantMineIntentEvent, (e) => {
+      this.sendIntent({
+        type: "plant_mine",
+        unitId: e.unitId,
+        ...(e.tile !== undefined ? { tile: e.tile } : {}),
+      });
+    });
+    this.subscribe(BuildCarrierPlaneIntentEvent, (e) => {
+      this.sendIntent({ type: "build_carrier_plane", unitId: e.unitId });
+    });
+    this.subscribe(DefensiveLineIntentEvent, (e) => {
+      this.sendIntent({ type: "defensive_line", unitId: e.unitId });
+    });
+    this.subscribe(EscortToggleIntentEvent, (e) => {
+      this.sendIntent({ type: "escort_toggle", unitId: e.unitId });
+    });
+    this.subscribe(DestroyerNukeIntentEvent, (e) => {
+      this.sendIntent({
+        type: "destroyer_nuke",
+        unitId: e.unitId,
+        tile: e.tile,
+      });
     });
 
     this.subscribe(SendDeleteUnitIntentEvent, (e) =>

@@ -156,7 +156,7 @@ export class FeaturedStream extends LitElement {
   private dragging = false;
   private dragMoved = false;
 
-  // Light DOM so Tailwind classes apply (matches HomepagePromos).
+  // Light DOM so Tailwind classes apply.
   createRenderRoot() {
     return this;
   }

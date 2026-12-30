@@ -443,7 +443,7 @@ export class TutorialPanel extends LitElement implements Controller {
     }
   }
 
-  /** Whether the panel is up (InGamePromo keeps its corner ad away meanwhile). */
+  /** Whether the panel is up. */
   public isActive(): boolean {
     return this.active;
   }

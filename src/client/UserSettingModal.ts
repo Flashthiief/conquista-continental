@@ -48,7 +48,6 @@ import { KeyboardLayoutController } from "./KeyboardLayout";
 import { all, type Cleanup, on, whileConnected } from "./Lifecycle";
 import { pushMapLayerState } from "./MapLayerSettings";
 import { KEYBOARD_DETECTED_EVENT, Platform } from "./Platform";
-import { isNewYearSeason } from "./SeasonalFx";
 import type { AudioControls } from "./sound/CuePlayer";
 import { audioControls, playCue } from "./sound/CuePlayer";
 import type { CueCategory } from "./sound/Sounds";
@@ -110,11 +109,6 @@ const PREVIEWABLE: readonly CueCategory[] = ["effects", "alerts", "interface"];
  * the longest preview cue; it only ever fires when a preview cannot settle.
  */
 const PREVIEW_CEILING_MS = 10_000;
-
-// Set by the inline script at the top of <body> in index.html.
-function isHalloweenSeason(): boolean {
-  return document.body.dataset.halloweenSeason !== undefined;
-}
 
 @customElement("user-setting")
 export class UserSettingModal extends BaseModal {
@@ -696,30 +690,6 @@ export class UserSettingModal extends BaseModal {
       "🔍 Go to player:",
       this.userSettings.goToPlayer() ? "ON" : "OFF",
     );
-  }
-
-  private syncSeasonalThemeClasses() {
-    const halloweenActive =
-      isHalloweenSeason() && this.userSettings.halloweenTheme();
-    document.body.classList.toggle("halloween-theme", halloweenActive);
-    document.body.classList.toggle(
-      "christmas-theme",
-      !halloweenActive && this.userSettings.christmasTheme(),
-    );
-  }
-
-  private toggleHalloweenTheme() {
-    this.userSettings.toggleHalloweenTheme();
-    this.syncSeasonalThemeClasses();
-  }
-
-  private toggleChristmasTheme() {
-    this.userSettings.toggleChristmasTheme();
-    this.syncSeasonalThemeClasses();
-  }
-
-  private toggleNewYearEffects() {
-    this.userSettings.toggleNewYearEffects();
   }
 
   private togglePerformanceOverlay() {
@@ -2339,38 +2309,6 @@ export class UserSettingModal extends BaseModal {
         .checked=${this.userSettings.goToPlayer()}
         @change=${this.toggleGoToPlayer}
       ></setting-toggle>
-
-      ${
-        isHalloweenSeason()
-          ? html`<setting-toggle
-              label="${translateText("user_setting.halloween_theme_label")}"
-              description="${translateText("user_setting.halloween_theme_desc")}"
-              id="halloween-theme-toggle"
-              .checked=${this.userSettings.halloweenTheme()}
-              @change=${this.toggleHalloweenTheme}
-            ></setting-toggle>`
-          : null
-      }
-
-      <setting-toggle
-        label="${translateText("user_setting.christmas_theme_label")}"
-        description="${translateText("user_setting.christmas_theme_desc")}"
-        id="christmas-theme-toggle"
-        .checked=${this.userSettings.christmasTheme()}
-        @change=${this.toggleChristmasTheme}
-      ></setting-toggle>
-
-      ${
-        isNewYearSeason(new Date())
-          ? html`<setting-toggle
-              label="${translateText("user_setting.new_year_effects_label")}"
-              description="${translateText("user_setting.new_year_effects_desc")}"
-              id="new-year-effects-toggle"
-              .checked=${this.userSettings.newYearEffects()}
-              @change=${this.toggleNewYearEffects}
-            ></setting-toggle>`
-          : null
-      }
 
       <!-- Help messages (moved here from the in-game menu) -->
       <setting-toggle

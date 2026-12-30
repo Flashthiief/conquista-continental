@@ -30,6 +30,10 @@ import {
 } from "@openfront/engine-api/game/GameTypes";
 import {
   GameUpdate,
+  GeneralClass,
+  GeneralTalent,
+  GeneralView,
+  NationPersonality,
   PlayerUpdate,
   UnitUpdate,
 } from "@openfront/engine-api/game/GameUpdates";
@@ -46,12 +50,72 @@ import {
   GameID,
 } from "@openfront/engine-api/Schemas";
 import { MotionPlanRecord } from "@openfront/engine-lib/game/MotionPlans";
+import type {
+  GeneralEffects,
+  GeneralXpSource,
+} from "@openfront/engine-lib/General";
 import type { EngineConfig } from "../configuration/EngineConfig";
 import { AbstractGraph } from "../pathfinding/algorithms/AbstractGraph";
 import { PathFinder } from "../pathfinding/types";
 import type { ExecRecord, SnapshotWriter } from "../snapshot/SnapshotContext";
 import { RailNetwork } from "./RailNetwork";
 import { Stats } from "./Stats";
+
+/**
+ * Strong-diplomacy war state between two real players (human/nation).
+ * A declaration opens a warning window; attacks between the pair are
+ * blocked until `activeAt`, then the war is active (no auto-peace yet).
+ */
+export interface WarState {
+  declarerSmallID: number;
+  declaredAt: Tick;
+  activeAt: Tick;
+  active: boolean;
+}
+
+/** A pending peace offer between two real players (strong diplomacy). */
+export interface PeaceProposalState {
+  proposerSmallID: number;
+  proposedAt: Tick;
+  expiresAt: Tick;
+}
+
+/** An active non-aggression treaty between two real players. */
+export interface TreatyState {
+  startedAt: Tick;
+  expiresAt: Tick;
+}
+
+/** A pending non-aggression treaty offer between two real players. */
+export interface TreatyProposalState {
+  proposerSmallID: number;
+  proposedAt: Tick;
+  expiresAt: Tick;
+}
+
+/**
+ * A pending ultimatum between two real players: the target pays
+ * `demandGold` indemnity by `expiresAt` (war avoided, a 5-min
+ * non-aggression treaty starts) or refuses / lets it expire, which
+ * gives the issuer just cause — a reduced 15s warning window if
+ * they declare war within 3 min. Refusing costs no reputation:
+ * refusing extortion is not dishonorable, it is just dangerous.
+ */
+export interface UltimatumState {
+  issuerSmallID: number;
+  demandGold: bigint;
+  issuedAt: Tick;
+  expiresAt: Tick;
+}
+
+/** Result of gating an attack through the diplomacy rules. */
+export type DiplomacyAttempt =
+  | "allowed" // war active, or rules do not apply (tribe/neutral/off)
+  | "shield" // target under birth shield: blocked, no declaration
+  | "declared" // this attempt declared war: blocked during the warning
+  | "warning" // war declared, warning window still running: blocked
+  | "treatyBroken" // attack broke a non-aggression treaty: blocked, heavy reputation cost, war declared
+  | "betrayal"; // surprise attack on an ally (nuke/MIRV): allowed, costs reputation
 
 /** Who a human taking over a player is, as their start info gives it. */
 export type PlayerIdentity = Pick<
@@ -121,6 +185,39 @@ export interface UnitParamsMap {
   [UnitType.SAMLauncher]: Record<string, never>;
 
   [UnitType.City]: Record<string, never>;
+
+  [UnitType.Submarine]: {
+    patrolTile: TileRef;
+  };
+
+  [UnitType.Destroyer]: {
+    patrolTile: TileRef;
+  };
+
+  [UnitType.AircraftCarrier]: {
+    patrolTile: TileRef;
+  };
+
+  [UnitType.CarrierPlane]: {
+    targetUnit: Unit;
+    // Destination tile mirrored into warshipState for the client
+    // (target outbound, carrier/port on the way back).
+    patrolTile: TileRef;
+  };
+
+  [UnitType.NavalMine]: {
+    patrolTile: TileRef;
+  };
+
+  [UnitType.Airfield]: Record<string, never>;
+
+  [UnitType.Fighter]: {
+    patrolTile: TileRef;
+  };
+
+  [UnitType.Bomber]: {
+    patrolTile: TileRef;
+  };
 }
 
 // Type helper to get params type for a specific unit type
@@ -268,6 +365,14 @@ export interface Unit extends UnitLike {
   /** Effective max health, including any warship veterancy bonus. */
   maxHealth(): number;
   modifyHealth(delta: number, attacker?: Player): void;
+  /**
+   * Special-weapon damage against a structure (torpedo / carrier plane):
+   * points accumulate and every structureDamagePerLevel() points knock
+   * one level off (destroying a level-1 structure, credited to attacker).
+   */
+  damageStructure(points: number, attacker?: Player): void;
+  /** Accumulated special-weapon damage toward the next level loss. */
+  structureDamage(): number;
 
   // Warship veterancy
   /** Current veterancy level from warshipState (0 for non-warships). */
@@ -474,6 +579,31 @@ export interface Player extends PlayerLike {
   removeAllAlliances(): void;
   createAllianceRequest(recipient: Player): AllianceRequest | null;
   betrayals(): number;
+  /** Public reputation 0-100 (100 = clean). Drops on betrayal. */
+  reputation(): number;
+  addReputationPenalty(points: number): void;
+  /**
+   * Nation AI personality (strong diplomacy), deterministic from the
+   * nation's name/id. Null for humans and tribes.
+   */
+  personality(): NationPersonality | null;
+
+  // General (fatia 4): class/level/XP/talents. Null view for tribes
+  // and when the general is off for the mode.
+  general(): GeneralView | null;
+  /** Capped aggregated effects; all-zero when off / tribe / unchosen. */
+  generalEffects(): GeneralEffects;
+  /** Award XP from a real action (per-source caps apply). */
+  awardGeneralXp(amount: number, source: GeneralXpSource): void;
+  /** Human picks a class once; false if already chosen / not allowed. */
+  chooseGeneralClass(generalClass: GeneralClass): boolean;
+  /** Pick one offered talent for a pending level-up. */
+  chooseGeneralTalent(talent: GeneralTalent): boolean;
+  /** Nation AIs auto-pick pending talents by personality. */
+  autoPickGeneralTalents(): void;
+  /** Human auto-pick timer: after 60s without a click, choose the
+   *  pending class/talent by the player's behaviour. Per tick. */
+  tickGeneralAutoPick(): void;
 
   // Targeting
   canTarget(other: Player): boolean;
@@ -585,8 +715,138 @@ export interface Game extends GameLike {
 
   // Immunity timer
   isSpawnImmunityActive(): boolean;
+  /** War between two real players, or null if at peace. */
+  warState(a: Player, b: Player): WarState | null;
+  isWarActive(a: Player, b: Player): boolean;
+  /** Birth shield: real player cannot be attacked/nuked yet. */
+  isBirthShieldProtected(player: Player): boolean;
+  /**
+   * Gate an attack (land, boat, nuke, MIRV) through strong diplomacy.
+   * Declares war (with notifications) when needed. Callers must not
+   * execute the attack unless the result is "allowed" or "betrayal".
+   */
+  attemptDiplomaticAttack(attacker: Player, target: Player): DiplomacyAttempt;
+  /**
+   * Explicit declaration (the diplomacy panel's button): opens the same
+   * warning window as declaring by attacking, without attacking. False
+   * when the rules do not apply (off, tribe, ally, teammate, shielded
+   * target, or a war already exists between the pair).
+   */
+  declareWar(declarer: Player, target: Player): boolean;
+  /**
+   * Offer peace in a declared/active war. If the other side already has
+   * an offer open to the proposer, this accepts it instead. False when
+   * there is no war or an offer from the proposer is already pending.
+   */
+  proposePeace(proposer: Player, recipient: Player): boolean;
+  /** Accept the proposer's pending peace offer: the war ends. */
+  acceptPeace(accepter: Player, proposer: Player): boolean;
+  /** Refuse the proposer's pending peace offer: the war goes on. */
+  rejectPeace(rejecter: Player, proposer: Player): boolean;
+  /** Pending peace offer between the pair, or null. */
+  peaceProposal(a: Player, b: Player): PeaceProposalState | null;
+  /** Every war (declared or active) the player is in. */
+  warsOf(player: Player): { other: Player; war: WarState }[];
+  /** Peace offers waiting for this player's answer. */
+  incomingPeaceProposals(
+    player: Player,
+  ): { proposer: Player; proposal: PeaceProposalState }[];
+  /** Active non-aggression treaty between the pair, or null. */
+  treatyState(a: Player, b: Player): TreatyState | null;
+  /** Every active treaty the player is party to. */
+  treatiesOf(player: Player): { other: Player; treaty: TreatyState }[];
+  /**
+   * Offer a non-aggression treaty (5 min, renewable by proposing again
+   * near expiry). False when at war, allied, teammates, a treaty with
+   * plenty of time left already covers the pair, or the proposer's own
+   * offer is already pending. Proposing back accepts, like peace.
+   */
+  proposeTreaty(proposer: Player, recipient: Player): boolean;
+  /** Accept the proposer's pending treaty offer: the treaty starts. */
+  acceptTreaty(accepter: Player, proposer: Player): boolean;
+  /** Refuse the proposer's pending treaty offer. */
+  rejectTreaty(rejecter: Player, proposer: Player): boolean;
+  /** Pending treaty offer between the pair, or null. */
+  treatyProposal(a: Player, b: Player): TreatyProposalState | null;
+  /** Treaty offers waiting for this player's answer. */
+  incomingTreatyProposals(
+    player: Player,
+  ): { proposer: Player; proposal: TreatyProposalState }[];
+  /** Every pending treaty offer to/from this player. */
+  treatyProposalsOf(
+    player: Player,
+  ): { other: Player; proposal: TreatyProposalState }[];
+  /**
+   * How many times `betrayer` has betrayed `victim` (broken alliance
+   * or treaty against them). Public memory the nation AI prices in.
+   */
+  betrayalsAgainst(victim: Player, betrayer: Player): number;
+  /**
+   * True while `victim` holds total just cause against `betrayer`
+   * (they broke an alliance or a treaty against the victim): the
+   * victim may declare war / attack back with NO warning window.
+   * Directional — the betrayer gains nothing — and cleared by
+   * reconciliation (peace, treaty, alliance) or by using it.
+   */
+  hasBetrayalRetaliation(victim: Player, betrayer: Player): boolean;
+  /**
+   * Tick until which `player` is exposed for betrayal (0 = not
+   * exposed): while the current tick is before it, ANY real player
+   * may declare war on / attack them with no warning window and no
+   * reputation cost — breaking an alliance or treaty drops the
+   * 60s declaration shield against everyone, not only the victim.
+   * Public state; the nation AI prices it on both sides (punishing
+   * an exposed traitor, and not betraying into a strong map).
+   */
+  betrayalExposedUntil(player: Player): Tick;
+  /** True while `player` is inside the betrayal-exposure window. */
+  isBetrayalExposed(player: Player): boolean;
+  /** Indemnity an ultimatum to `target` would demand right now. */
+  ultimatumDemandGold(target: Player): bigint;
+  /**
+   * Issue an ultimatum: pay the indemnity within 90s or face a war
+   * declared with a reduced warning. False when the rules do not
+   * apply (off, tribe, ally, teammate, shielded target, already at
+   * war, treaty partner, an ultimatum already pending between the
+   * pair, the 5-min anti-spam cooldown, or the target is broke).
+   */
+  issueUltimatum(issuer: Player, target: Player): boolean;
+  /**
+   * Pay the issuer's ultimatum: gold transfers, relations rise and
+   * a non-aggression treaty starts. False without a pending
+   * ultimatum from `issuer` or when the payer cannot afford it.
+   */
+  acceptUltimatum(payer: Player, issuer: Player): boolean;
+  /** Refuse the issuer's ultimatum: relations fall, just cause starts. */
+  rejectUltimatum(refuser: Player, issuer: Player): boolean;
+  /** Pending ultimatum between the pair, or null. */
+  ultimatumState(a: Player, b: Player): UltimatumState | null;
+  /** Every pending ultimatum to/from this player. */
+  ultimatumsOf(player: Player): { other: Player; ultimatum: UltimatumState }[];
+  /** Ultimatums waiting for this player's answer. */
+  incomingUltimatums(
+    player: Player,
+  ): { issuer: Player; ultimatum: UltimatumState }[];
+  /**
+   * True while `issuer` holds just cause against `target` (a refused
+   * or expired ultimatum): declaring war warns for 15s, not 60s.
+   */
+  hasUltimatumJustCause(issuer: Player, target: Player): boolean;
+  /**
+   * Start/lift a diplomatic embargo (strong diplomacy): public,
+   * trade ships between the pair stop and none sail, relations fall
+   * on start and partly recover on lift. Peace, a treaty or an
+   * alliance lifts it. False when the rules do not apply, the state
+   * already matches, or the 30s toggle cooldown is running.
+   */
+  setDiplomaticEmbargo(issuer: Player, target: Player, on: boolean): boolean;
+  hasDiplomaticEmbargo(issuer: Player, target: Player): boolean;
+  /** Players this player diplomatically embargoes. */
+  diplomaticEmbargoesOf(player: Player): Player[];
   isNationSpawnImmunityActive(): boolean;
   elapsedGameSeconds(): number;
+  /** Bumped on every tile-ownership change; keys territory memos. */
+  territoryVersion(): number;
 
   // Game State
   ticks(): Tick;

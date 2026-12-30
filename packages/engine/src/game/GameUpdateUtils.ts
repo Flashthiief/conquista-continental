@@ -5,7 +5,13 @@ import {
   AllianceView,
   AttackUpdate,
   GameUpdateType,
+  GeneralView,
+  PeaceProposalView,
   PlayerUpdate,
+  TreatyProposalView,
+  TreatyView,
+  UltimatumView,
+  WarView,
 } from "@openfront/engine-api/game/GameUpdates";
 
 /**
@@ -61,6 +67,8 @@ export function diffPlayerUpdate(
     prev.hasSpawned === next.hasSpawned &&
     prev.spawnTile === next.spawnTile &&
     prev.betrayals === next.betrayals &&
+    prev.reputation === next.reputation &&
+    prev.betrayalExposedUntil === next.betrayalExposedUntil &&
     prev.lastDeleteUnitTick === next.lastDeleteUnitTick &&
     prev.isLobbyCreator === next.isLobbyCreator &&
     prev.playable === next.playable &&
@@ -74,7 +82,15 @@ export function diffPlayerUpdate(
     emojiArrayEqual(prev.outgoingEmojis, next.outgoingEmojis) &&
     attackArrayMembershipEqual(prev.outgoingAttacks, next.outgoingAttacks) &&
     attackArrayMembershipEqual(prev.incomingAttacks, next.incomingAttacks) &&
-    allianceArrayEqual(prev.alliances, next.alliances)
+    allianceArrayEqual(prev.alliances, next.alliances) &&
+    warArrayEqual(prev.wars, next.wars) &&
+    peaceArrayEqual(prev.peaceProposals, next.peaceProposals) &&
+    prev.personality === next.personality &&
+    treatyArrayEqual(prev.treaties, next.treaties) &&
+    treatyProposalArrayEqual(prev.treatyProposals, next.treatyProposals) &&
+    ultimatumArrayEqual(prev.ultimatums, next.ultimatums) &&
+    numberArrayEqual(prev.diplomaticEmbargoes, next.diplomaticEmbargoes) &&
+    generalEqual(prev.general, next.general)
   ) {
     return null;
   }
@@ -126,6 +142,11 @@ export function diffPlayerUpdate(
   setIfDifferent("hasSpawned", prev.hasSpawned === next.hasSpawned);
   setIfDifferent("spawnTile", prev.spawnTile === next.spawnTile);
   setIfDifferent("betrayals", prev.betrayals === next.betrayals);
+  setIfDifferent("reputation", prev.reputation === next.reputation);
+  setIfDifferent(
+    "betrayalExposedUntil",
+    prev.betrayalExposedUntil === next.betrayalExposedUntil,
+  );
   setIfDifferent(
     "lastDeleteUnitTick",
     prev.lastDeleteUnitTick === next.lastDeleteUnitTick,
@@ -162,6 +183,26 @@ export function diffPlayerUpdate(
     "alliances",
     allianceArrayEqual(prev.alliances, next.alliances),
   );
+  setIfDifferent("wars", warArrayEqual(prev.wars, next.wars));
+  setIfDifferent(
+    "peaceProposals",
+    peaceArrayEqual(prev.peaceProposals, next.peaceProposals),
+  );
+  setIfDifferent("personality", prev.personality === next.personality);
+  setIfDifferent("treaties", treatyArrayEqual(prev.treaties, next.treaties));
+  setIfDifferent(
+    "treatyProposals",
+    treatyProposalArrayEqual(prev.treatyProposals, next.treatyProposals),
+  );
+  setIfDifferent(
+    "ultimatums",
+    ultimatumArrayEqual(prev.ultimatums, next.ultimatums),
+  );
+  setIfDifferent(
+    "diplomaticEmbargoes",
+    numberArrayEqual(prev.diplomaticEmbargoes, next.diplomaticEmbargoes),
+  );
+  setIfDifferent("general", generalEqual(prev.general, next.general));
 
   return changed ? diff : null;
 }
@@ -262,6 +303,110 @@ function allianceArrayEqual(a?: AllianceView[], b?: AllianceView[]): boolean {
   return true;
 }
 
+function warArrayEqual(a?: WarView[], b?: WarView[]): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.other !== y.other ||
+      x.declarer !== y.declarer ||
+      x.declaredAt !== y.declaredAt ||
+      x.activeAt !== y.activeAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function peaceArrayEqual(
+  a?: PeaceProposalView[],
+  b?: PeaceProposalView[],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.other !== y.other ||
+      x.outgoing !== y.outgoing ||
+      x.proposedAt !== y.proposedAt ||
+      x.expiresAt !== y.expiresAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function treatyArrayEqual(a?: TreatyView[], b?: TreatyView[]): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.other !== y.other ||
+      x.startedAt !== y.startedAt ||
+      x.expiresAt !== y.expiresAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function treatyProposalArrayEqual(
+  a?: TreatyProposalView[],
+  b?: TreatyProposalView[],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.other !== y.other ||
+      x.outgoing !== y.outgoing ||
+      x.proposedAt !== y.proposedAt ||
+      x.expiresAt !== y.expiresAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function ultimatumArrayEqual(
+  a?: UltimatumView[],
+  b?: UltimatumView[],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.other !== y.other ||
+      x.outgoing !== y.outgoing ||
+      x.demandGold !== y.demandGold ||
+      x.issuedAt !== y.issuedAt ||
+      x.expiresAt !== y.expiresAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function emojiArrayEqual(a?: EmojiMessage[], b?: EmojiMessage[]): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
@@ -279,4 +424,17 @@ function emojiArrayEqual(a?: EmojiMessage[], b?: EmojiMessage[]): boolean {
     }
   }
   return true;
+}
+
+function generalEqual(a?: GeneralView, b?: GeneralView): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.generalClass === b.generalClass &&
+    a.level === b.level &&
+    a.xp === b.xp &&
+    a.pendingTalentChoices === b.pendingTalentChoices &&
+    stringArrayEqual(a.talents, b.talents) &&
+    stringArrayEqual(a.talentOffers, b.talentOffers)
+  );
 }

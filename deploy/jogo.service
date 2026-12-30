@@ -1,0 +1,25 @@
+[Unit]
+Description=Jogo (master + workers)
+After=network-online.target jogo-api.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jogo
+Group=jogo
+WorkingDirectory=/opt/jogo/app
+EnvironmentFile=/etc/jogo/env
+# tsx roda o TypeScript direto, igual ao start:server do upstream.
+ExecStart=/opt/jogo/app/node_modules/.bin/tsx src/server/Server.ts
+Restart=always
+RestartSec=3
+# Partidas vivem na memória: restart derruba as em andamento.
+TimeoutStopSec=15
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

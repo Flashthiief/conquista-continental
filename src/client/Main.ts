@@ -22,8 +22,6 @@ import {
 import { ClientEnv } from "src/client/ClientEnv";
 import { renderNavVersion } from "src/client/GameVersion";
 import { responseHasLinkedIdentity } from "./AccountIdentity";
-import { adGatekeeper } from "./AdGatekeeper";
-import { loadAdmiral, onAdmiralMeasured } from "./Admiral";
 import { wasAdmitted } from "./AdmittedLobbies";
 import {
   getUserMe,
@@ -97,10 +95,8 @@ import {
 import { gamePortal } from "./GamePortal";
 import { GameStartingModal } from "./GameStartingModal";
 import { reportStalePages } from "./GraphicsCrashMarker";
-import { syncHashedEmail } from "./HashedEmail";
 import type { HelpModal } from "./HelpModal";
 import type { HostLobbyModal as HostPrivateLobbyModal } from "./HostLobbyModal";
-import "./HomepagePromos";
 import { applyHudOpacity } from "./HudOpacity";
 import { applyHudScale } from "./HudScale";
 import { showInGameAlert, showInGameConfirm } from "./InGameModal";
@@ -263,53 +259,14 @@ import "./styles/core/variables.css";
 import "./styles/layout/container.css";
 import "./styles/layout/header.css";
 
-type RampUserProfile = { format: "UUP1"; heid: { sha256: string } };
-
 declare global {
   interface Window {
     turnstile?: TurnstileApi;
-    adsEnabled: boolean;
     gtag?: (...args: any[]) => void;
     PageOS: {
       session: {
         newPageView: () => void;
       };
-    };
-    ramp: {
-      que: Array<() => void>;
-      passiveMode: boolean;
-      spaAddAds: (ads: Array<{ type: string; selectorId?: string }>) => void;
-      destroyUnits: (adType: string | string[]) => Promise<void>;
-      settings?: {
-        slots?: any;
-      };
-      spaNewPage: (url?: string) => void;
-      // Hashed email (HEM): `up` is read once at init, setUserProfile after.
-      up?: RampUserProfile;
-      setUserProfile: (profile: RampUserProfile) => void;
-      spaAds: (config?: {
-        ads?: Array<{ type: string; selectorId?: string }>;
-        countPageview?: boolean;
-        path?: string;
-      }) => void;
-      // Video ad methods
-      onPlayerReady: (() => void) | null;
-      addUnits: (units: Array<{ type: string }>) => Promise<void>;
-      displayUnits: () => void;
-    };
-    Bolt: {
-      on: (unitType: string, event: string, callback: () => void) => void;
-      BOLT_AD_REQUEST_START: string;
-      BOLT_AD_IMPRESSION: string;
-      BOLT_AD_STARTED: string;
-      BOLT_FIRST_QUARTILE: string;
-      BOLT_MIDPOINT: string;
-      BOLT_THIRD_QUARTILE: string;
-      BOLT_AD_COMPLETE: string;
-      BOLT_AD_ERROR: string;
-      BOLT_AD_PAUSED: string;
-      BOLT_AD_CLICKED: string;
-      SHOW_HIDDEN_CONTAINER: string;
     };
     currentPageId?: string;
     showPage?: (pageId: string) => void;
@@ -968,32 +925,9 @@ class Client {
       }
       const isAdFree =
         userMeResponse !== false && userMeResponse.player?.adfree === true;
-      window.adsEnabled =
-        !isAdFree && !gamePortal.isOnGamePortal() && !isDesktopShell();
-      syncHashedEmail(userMeResponse, window.adsEnabled).catch((e) =>
-        console.warn("Hashed email sync failed", e),
-      );
-      // Ad-eligible users only: paid/adfree users must never load Admiral (its
-      // adblock popup fires autonomously once the payload runs). Start watching
-      // adblock state; once a blocker is ever detected the in-game ad is
-      // suppressed forever (persisted) — those users are highly ad-sensitive.
-      if (window.adsEnabled) {
-        loadAdmiral();
-        // Admiral's read is more reliable than our DOM bait, so use it as a
-        // fast initial signal. A blocker that whitelists this site still shows
-        // ads, so "blocked" means adblocking AND not whitelisted.
-        onAdmiralMeasured((res) => {
-          adGatekeeper.seed(
-            res.adblocking === true && res.whitelisted !== true,
-          );
-        });
-        adGatekeeper.start();
-      }
-      // Once per page load; later broadcasts are no-ops. With ads off there is
-      // no adblock reading to wait for.
+      // Once per page load; later broadcasts are no-ops.
       analyticsSession().playerKnown(
         userMeResponse === false ? undefined : isAdFree,
-        window.adsEnabled ? adGatekeeper : null,
       );
       // Before the dispatch: <username-input> reads this store when it picks
       // the lapse notice's wording, and the record has to be current by then.
@@ -1318,7 +1252,7 @@ class Client {
     // A session dropped in the background — an expired refresh token, a 401 on
     // any endpoint — clears itself deep inside Auth, where none of the above
     // is reachable. Routing it through onUserMe means the nav button, its
-    // cached profile and window.adsEnabled all follow, rather than only the
+    // cached profile all follow, rather than only the
     // components listening for userMeResponse.
     document.addEventListener("session-cleared", () => {
       authGeneration++;
@@ -1618,7 +1552,6 @@ class Client {
       "subscription-modal",
       "lang-selector",
       "scenario-editor-modal",
-      "homepage-promos",
     ].forEach((tag) => {
       const modal = document.querySelector(tag) as HTMLElement & {
         close?: () => void;

@@ -1,5 +1,9 @@
 import { TileRef } from "@openfront/engine-api/game/GameMap";
-import { GameType, UnitType } from "@openfront/engine-api/game/GameTypes";
+import {
+  GameType,
+  MessageType,
+  UnitType,
+} from "@openfront/engine-api/game/GameTypes";
 import { PseudoRandom } from "@openfront/engine-lib/PseudoRandom";
 import {
   zInt,
@@ -11,7 +15,14 @@ import {
 } from "@openfront/engine-lib/snapshot/SnapshotType";
 import { z } from "zod";
 import { Execution, Game, isUnit, Player, Unit } from "../game/Game";
+import { PathFinding } from "../pathfinding/PathFinder";
+import { PathStatus, SteppingPathFinder } from "../pathfinding/types";
 import { execSnapshotType } from "../snapshot/ExecutionSnapshot";
+import {
+  AirPathFinderSchema,
+  airPathFinderState,
+  restoreAirPathFinder,
+} from "../snapshot/PathfinderSnapshots";
 import type {
   ExecRecord,
   SnapshotReader,
@@ -309,6 +320,24 @@ class SAMTargetingSystem {
   }
 }
 
+/** One SAM missile in flight against a carrier plane (rodada 29/12). */
+type AntiPlaneMissile = {
+  missile: Unit;
+  target: Unit;
+  pathFinder: SteppingPathFinder<TileRef>;
+};
+
+/**
+ * SAM launcher: intercepts nukes (AtomBomb/HydrogenBomb/MIRV
+ * warheads, via SAMMissileExecution) and, since rodada 29/12,
+ * carrier planes inside the SAM radius — ONE missile hitkills a
+ * plane (samPlaneDamage = its full 700 HP), spending a tube on the
+ * normal SAMCooldown. Nukes keep priority for the tubes. A SAM
+ * never targets a submarine (only destroyer/submarine torpedoes
+ * can damage one). Anti-plane missiles are flown by this execution
+ * itself (homing on the plane's current tile), so no extra
+ * execution type/snapshot registration is needed.
+ */
 export class SAMLauncherExecution implements Execution {
   private mg: Game;
   private active: boolean = true;
@@ -317,6 +346,7 @@ export class SAMLauncherExecution implements Execution {
 
   private pseudoRandom: PseudoRandom | undefined;
   private lastLevel: number = 1;
+  private antiPlaneMissiles: AntiPlaneMissile[] = [];
 
   constructor(
     private player: Player,
@@ -355,17 +385,27 @@ export class SAMLauncherExecution implements Execution {
       this.targetingSystem.onLevelUp();
     }
 
-    if (this.sam.isUnderConstruction()) {
-      return;
-    }
-
     if (!this.sam.isActive()) {
+      // Launcher gone: its anti-plane missiles die with it, like
+      // SAMMissileExecution does when its launcher is destroyed.
+      for (const { missile } of this.antiPlaneMissiles) {
+        if (missile.isActive()) missile.delete(false);
+      }
+      this.antiPlaneMissiles = [];
       this.active = false;
       return;
     }
 
     if (this.player !== this.sam.owner()) {
       this.player = this.sam.owner();
+    }
+
+    // Anti-plane missiles already in flight keep homing even while
+    // the launcher reloads/upgrades.
+    this.stepAntiPlaneMissiles();
+
+    if (this.sam.isUnderConstruction()) {
+      return;
     }
 
     while (this.sam.missileTimerQueue().length > 0) {
@@ -391,31 +431,151 @@ export class SAMLauncherExecution implements Execution {
     // them (unit ids are unique). unitCount(type) is memoised per unit-list version — one shared
     // walk a tick, not one a launcher — and unlike units(type) a hit allocates nothing. A nuke's
     // level is always 1, so a zero count is exactly an empty list.
-    if (
-      this.mg.unitCount(UnitType.AtomBomb) === 0 &&
-      this.mg.unitCount(UnitType.HydrogenBomb) === 0 &&
-      this.mg.unitCount(UnitType.MIRVWarhead) === 0
-    ) {
-      return;
-    }
-    // target is already filtered to exclude nukes targeted by other SAMs
-    const targets = this.targetingSystem.getValidTargets(ticks);
-    for (const target of targets) {
-      if (this.sam.isInCooldown()) {
-        break;
+    // (Rodada 29/12: carrier planes are SAM targets too, so the skip
+    // also requires no plane in the air anywhere.)
+    const anyNuke =
+      this.mg.unitCount(UnitType.AtomBomb) > 0 ||
+      this.mg.unitCount(UnitType.HydrogenBomb) > 0 ||
+      this.mg.unitCount(UnitType.MIRVWarhead) > 0;
+    if (anyNuke) {
+      // target is already filtered to exclude nukes targeted by other SAMs
+      const targets = this.targetingSystem.getValidTargets(ticks);
+      for (const target of targets) {
+        if (this.sam.isInCooldown()) {
+          break;
+        }
+        this.sam.launch();
+        target.unit.setTargetedBySAM(true);
+        this.mg.addExecution(
+          new SAMMissileExecution(
+            this.sam.tile(),
+            this.sam.owner(),
+            this.sam,
+            target.unit,
+            target.tile,
+          ),
+        );
       }
-      this.sam.launch();
-      target.unit.setTargetedBySAM(true);
-      this.mg.addExecution(
-        new SAMMissileExecution(
-          this.sam.tile(),
-          this.sam.owner(),
-          this.sam,
-          target.unit,
-          target.tile,
-        ),
-      );
     }
+
+    // Carrier planes inside the SAM radius (rodada 29/12): nukes
+    // above keep tube priority; any tube still free engages the
+    // nearest hostile plane in range. One missile hitkills it.
+    while (
+      !this.sam.isInCooldown() &&
+      this.mg.unitCount(UnitType.CarrierPlane) +
+        this.mg.unitCount(UnitType.Fighter) +
+        this.mg.unitCount(UnitType.Bomber) >
+      0
+    ) {
+      const plane = this.findPlaneTarget(ticks);
+      if (plane === undefined) break;
+      this.sam.launch();
+      const missile = this.sam
+        .owner()
+        .buildUnit(UnitType.SAMMissile, this.sam.tile(), { targetUnit: plane });
+      this.antiPlaneMissiles.push({
+        missile,
+        target: plane,
+        pathFinder: PathFinding.Air(this.mg),
+      });
+    }
+  }
+
+  /**
+   * Nearest hostile carrier plane inside the SAM radius that this
+   * launcher is not already engaging. Friendly/shielded owners are
+   * spared (canAttackPlayer, as warship targeting); submarines are
+   * never SAM targets.
+   */
+  private findPlaneTarget(ticks: number): Unit | undefined {
+    const sam = this.sam!;
+    const owner = sam.owner();
+    const range = this.mg.config().dynamicSamRange(sam, ticks);
+    let best: Unit | undefined;
+    let bestDist = Infinity;
+    for (const { unit, distSquared } of this.mg.nearbyUnits(sam.tile(), range, [
+      UnitType.CarrierPlane,
+      UnitType.Fighter,
+      UnitType.Bomber,
+    ])) {
+      if (
+        !unit.isActive() ||
+        unit.owner() === owner ||
+        !owner.canAttackPlayer(unit.owner(), true) ||
+        // Docked planes are not targets; kill the base (29/12k).
+        unit.warshipState().state === "docked" ||
+        this.antiPlaneMissiles.some((m) => m.target === unit)
+      ) {
+        continue;
+      }
+      if (distSquared < bestDist) {
+        bestDist = distSquared;
+        best = unit;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Fly each anti-plane missile at its plane's current tile at SAM
+   * missile speed. Proximity fuse (within 2 tiles, like a warship
+   * shell vs a plane) or arrival = one hitkill. A missile whose
+   * plane died, turned friendly or changed owner self-destructs.
+   */
+  private stepAntiPlaneMissiles(): void {
+    if (this.antiPlaneMissiles.length === 0) return;
+    const speed = this.mg.config().defaultSamMissileSpeed();
+    const remaining: AntiPlaneMissile[] = [];
+    for (const entry of this.antiPlaneMissiles) {
+      const { missile, target, pathFinder } = entry;
+      if (!missile.isActive()) continue;
+      if (
+        !target.isActive() ||
+        target.owner() === missile.owner() ||
+        target.warshipState().state === "docked" ||
+        missile.owner().isFriendly(target.owner(), true)
+      ) {
+        missile.delete(false);
+        continue;
+      }
+      let hit = false;
+      for (let i = 0; i < speed; i++) {
+        if (this.mg.manhattanDist(missile.tile(), target.tile()) <= 2) {
+          hit = true;
+          break;
+        }
+        const result = pathFinder.next(missile.tile(), target.tile());
+        if (result.status === PathStatus.COMPLETE) {
+          hit = true;
+          break;
+        }
+        if (result.status === PathStatus.NEXT) {
+          missile.move(result.node);
+        }
+      }
+      if (!hit && this.mg.manhattanDist(missile.tile(), target.tile()) <= 2) {
+        hit = true;
+      }
+      if (hit) {
+        this.mg.displayMessage(
+          "events_display.missile_intercepted",
+          MessageType.SAM_HIT,
+          missile.owner().id(),
+          undefined,
+          { unit: `unit_type.${target.type() === UnitType.Fighter ? "fighter" : target.type() === UnitType.Bomber ? "bomber" : "carrier_plane"}` },
+        );
+        // Hitkill: samPlaneDamage exceeds every aircraft HP.
+        target.modifyHealth(
+          -this.mg.config().samPlaneDamage(),
+          missile.owner(),
+        );
+        missile.delete(false);
+      } else {
+        remaining.push(entry);
+      }
+    }
+    this.antiPlaneMissiles = remaining;
   }
 
   isActive(): boolean {
@@ -441,6 +601,11 @@ export class SAMLauncherExecution implements Execution {
           : this.targetingSystem.getState(),
       pseudoRandom:
         this.pseudoRandom === undefined ? null : w.random(this.pseudoRandom),
+      antiPlaneMissiles: this.antiPlaneMissiles.map((m) => ({
+        missile: w.unit(m.missile),
+        target: w.unit(m.target),
+        pathFinder: airPathFinderState(m.pathFinder),
+      })),
     });
   }
 
@@ -458,6 +623,11 @@ export class SAMLauncherExecution implements Execution {
     }
     this.pseudoRandom =
       s.pseudoRandom === null ? undefined : r.random(s.pseudoRandom);
+    this.antiPlaneMissiles = (s.antiPlaneMissiles ?? []).map((m) => ({
+      missile: r.unit(m.missile),
+      target: r.unit(m.target),
+      pathFinder: restoreAirPathFinder(r.game, m.pathFinder),
+    }));
   }
 }
 
@@ -482,6 +652,16 @@ const SAMLauncherStateSchema = z.object({
   lastLevel: zInt(),
   targeting: TargetingStateSchema.nullable(),
   pseudoRandom: zRandom().nullable(),
+  // Optional so snapshots from before SAM-vs-plane (rodada 29/12) restore.
+  antiPlaneMissiles: z
+    .array(
+      z.object({
+        missile: zRef(),
+        target: zRef(),
+        pathFinder: AirPathFinderSchema,
+      }),
+    )
+    .optional(),
 });
 type SAMLauncherState = z.infer<typeof SAMLauncherStateSchema>;
 

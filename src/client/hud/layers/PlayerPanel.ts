@@ -973,6 +973,21 @@ export class PlayerPanel extends LitElement implements Controller {
         </div>
       </div>
 
+      <!-- Reputation (strong diplomacy): 100 = keeps their word -->
+      <div class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
+        <div
+          class="flex items-center gap-2 text-[15px] font-medium text-zinc-100 leading-snug"
+        >
+          <span class="grid size-5 place-items-center">
+            <of-icon name="alliance" size="16" class="text-white/70"></of-icon>
+          </span>
+          <span>${translateText("diplomacy_panel.reputation")}</span>
+        </div>
+        <div class="text-end text-[14px] font-bold tabular-nums">
+          ${other.reputation()} / 100
+        </div>
+      </div>
+
       <!-- Trading / Embargo -->
       <div class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
         <div

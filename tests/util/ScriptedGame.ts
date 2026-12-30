@@ -89,6 +89,9 @@ export function scriptedGameStart(
       infiniteTroops: false,
       instantBuild: false,
       randomSpawn: false,
+      // Classic rules: the scripted game is short (the 3-minute birth
+      // shield would cover it whole) and exists to exercise executions.
+      strongDiplomacy: false,
       doomsdayClock: { enabled: true, speed: "veryfast" },
       ...overrides,
     },
@@ -374,6 +377,41 @@ function buildWarshipIntent(
   return { type: "build_unit", unit: UnitType.Warship, tile: water };
 }
 
+const SPECIALS = [
+  UnitType.Destroyer,
+  UnitType.Submarine,
+  UnitType.AircraftCarrier,
+] as const;
+
+function buildSpecialIntent(
+  game: Game,
+  p: Player,
+  rand: PseudoRandom,
+): Intent | null {
+  const ports = p
+    .units(UnitType.Port)
+    .filter((port) => port.isActive() && !port.isUnderConstruction());
+  const port = pick(rand, ports);
+  if (port === null) return null;
+  // One of each special first (snapshot coverage), then random repeats.
+  const missing = SPECIALS.filter((t) => p.units(t).length === 0);
+  const unit = missing[0] ?? pick(rand, SPECIALS);
+  if (unit === null) return null;
+  const water = nearbyWater(game, port.tile(), rand);
+  if (water === null) return null;
+  // Mines are planted by destroyers, never built at a port: once a
+  // destroyer is afloat and no mine is out, order the plant (snapshot
+  // coverage for PlantMine + the NavalMine execution).
+  const destroyer = p
+    .units(UnitType.Destroyer)
+    .find((u) => u.isActive() && !u.isUnderConstruction());
+  if (destroyer !== undefined && p.units(UnitType.NavalMine).length === 0) {
+    return { type: "plant_mine", unitId: destroyer.id(), tile: water };
+  }
+  if (p.canBuild(unit, water) === false) return null;
+  return { type: "build_unit", unit, tile: water };
+}
+
 function launchBombIntent(
   game: Game,
   p: Player,
@@ -459,6 +497,17 @@ function playIntent(game: Game, p: Player, rand: PseudoRandom): Intent | null {
     const warshipIntent = buildWarshipIntent(game, p, rand);
     if (warshipIntent !== null) return warshipIntent;
   }
+  // One of each special naval unit early, for snapshot coverage.
+  if (
+    p
+      .units(UnitType.Port)
+      .some((prt) => prt.isActive() && !prt.isUnderConstruction()) &&
+    SPECIALS.some((t) => p.units(t).length === 0) &&
+    rand.chance(2)
+  ) {
+    const specialIntent = buildSpecialIntent(game, p, rand);
+    if (specialIntent !== null) return specialIntent;
+  }
   const others = game.players().filter((o) => o !== p && o.isPlayer());
   const other = pick(rand, others);
   const own = (types: UnitType[]) => p.units(types);
@@ -510,7 +559,9 @@ function playIntent(game: Game, p: Player, rand: PseudoRandom): Intent | null {
     case 6:
       return buildStructureIntent(game, p, rand);
     case 7:
-      return buildWarshipIntent(game, p, rand);
+      return rand.chance(2)
+        ? buildSpecialIntent(game, p, rand)
+        : buildWarshipIntent(game, p, rand);
     case 8:
       return launchBombIntent(game, p, rand, other);
     case 9: {
@@ -573,8 +624,28 @@ function playIntent(game: Game, p: Player, rand: PseudoRandom): Intent | null {
       if (boat === null) return null;
       return { type: "cancel_boat", unitID: boat.id() };
     }
-    case 19:
+    case 19: {
+      // Special-attack order (snapshot coverage for SpecialAttack,
+      // which finishes inside init and is otherwise never exercised).
+      const special = pick(
+        rand,
+        own([UnitType.Submarine, UnitType.Destroyer, UnitType.AircraftCarrier]),
+      );
+      const target = pick(
+        rand,
+        game
+          .units([UnitType.Warship, UnitType.Port, UnitType.TransportShip])
+          .filter((u) => u.owner() !== p && !p.isFriendly(u.owner(), true)),
+      );
+      if (special !== null && target !== null && rand.chance(2)) {
+        return {
+          type: "special_attack",
+          unitId: special.id(),
+          targetUnitId: target.id(),
+        };
+      }
       return moveWarshipIntent(game, p, rand);
+    }
     case 20: {
       const s = pick(rand, own([UnitType.DefensePost, UnitType.City]));
       if (s === null || !rand.chance(4)) return null;

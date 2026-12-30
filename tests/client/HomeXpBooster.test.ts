@@ -578,15 +578,6 @@ describe("<home-xp-booster>", () => {
       expect(el.style.bottom).toBe("8px");
     });
 
-    it("moves when a theme's overhang comes with a body class", async () => {
-      const el = await card();
-      footerShown();
-      footer.style.setProperty("--footer-overhang", "24px");
-      document.body.classList.add("christmas-theme");
-      await settle(el);
-      expect(el.style.bottom).toBe("132px");
-    });
-
     it("a drag along or onto it keeps the card's own lower spot", async () => {
       const el = await card();
       footerShown();
@@ -700,37 +691,6 @@ describe("<home-xp-booster>", () => {
     expect(el.querySelector("[data-home-xp-booster]")).not.toBeNull();
   });
 
-  it("hides in the corner and shows the column copy while an ad covers it, and comes back", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval"] });
-    const el = await mount();
-    const column = await mount("column");
-    sendProfile(READY);
-    await el.updateComplete;
-    await column.updateComplete;
-    expect(column.childElementCount).toBe(0);
-
-    const ad = document.createElement("div");
-    ad.id = "pw-oop-right_rail";
-    const img = document.createElement("img");
-    img.getBoundingClientRect = () => new DOMRect(1119, 100, 160, 600);
-    ad.appendChild(img);
-    document.body.appendChild(ad);
-    vi.advanceTimersByTime(1000);
-    await el.updateComplete;
-    await column.updateComplete;
-    expect(el.style.visibility).toBe("hidden");
-    expect(column.querySelector("[data-home-xp-booster]")).not.toBeNull();
-    // In the page it's always open, with no fold button.
-    expect(column.querySelector("[data-home-xp-booster-collapse]")).toBeNull();
-
-    ad.remove();
-    vi.advanceTimersByTime(1000);
-    await el.updateComplete;
-    await column.updateComplete;
-    expect(el.style.visibility).toBe("");
-    expect(column.childElementCount).toBe(0);
-  });
-
   it("gives both cards the list an activation returned when the refresh after it fails", async () => {
     localStorage.setItem("xpBoosterCardExpanded", "true");
     activateBooster.mockResolvedValue({
@@ -794,23 +754,6 @@ describe("<home-xp-booster>", () => {
     activate("caps").click();
     await el.updateComplete;
     expect(open()).toBe("caps");
-  });
-
-  it("ignores ads in a desktop shell", async () => {
-    (window as { openfrontDesktop?: unknown }).openfrontDesktop = { steam: {} };
-    vi.useFakeTimers({ toFake: ["setInterval"] });
-    const el = await mount();
-    sendProfile(READY);
-    await el.updateComplete;
-    const ad = document.createElement("div");
-    ad.id = "pw-oop-right_rail";
-    const img = document.createElement("img");
-    img.getBoundingClientRect = () => new DOMRect(1119, 100, 160, 600);
-    ad.appendChild(img);
-    document.body.appendChild(ad);
-    vi.advanceTimersByTime(3000);
-    await el.updateComplete;
-    expect(el.style.visibility).toBe("");
   });
 
   it("opens the picker on a phone that never opened the card on a wide screen", async () => {

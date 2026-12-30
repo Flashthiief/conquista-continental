@@ -220,15 +220,15 @@ function isBigEnoughForMirv(
 }
 
 function validMirvTargets(game: Game, player: Player): Player[] {
-  return game
-    .players()
-    .filter(
-      (p) =>
-        p !== player &&
-        p.isPlayer() &&
-        p.type() !== PlayerType.Bot &&
-        !player.isOnSameTeam(p),
-    );
+  return game.players().filter(
+    (p) =>
+      p !== player &&
+      p.isPlayer() &&
+      p.type() !== PlayerType.Bot &&
+      !player.isOnSameTeam(p) &&
+      // Strong diplomacy: never MIRV a treaty partner (fatia 3).
+      game.treatyState(player, p) === null,
+  );
 }
 
 export class NationMIRVBehavior {

@@ -20,6 +20,35 @@ uniform vec3 uFriendlyTint;
 in vec2 vWorldPos;
 out vec4 fragColor;
 
+// Soft territory edge: 1 in the interior, ramping down toward a side whose
+// neighbour belongs to someone else (or to nobody / off-map). The band is at
+// least ~0.35 tile so zoomed-in borders read as a smooth line instead of a
+// pixel staircase, and grows with the screen-space footprint (fwidth) so
+// zoomed-out views keep ~1px of anti-aliasing without shimmer. Neighbours
+// are only fetched on sides the fragment is actually close to.
+float edgeCoverage(uint owner, ivec2 tc) {
+  vec2 f = fract(vWorldPos);
+  float band = clamp(max(fwidth(vWorldPos.x), fwidth(vWorldPos.y)), 0.35, 1.0);
+  float cov = 1.0;
+  if (f.x < band &&
+      (tc.x == 0 ||
+       (texelFetch(uTileTex, tc + ivec2(-1, 0), 0).r & uint(OWNER_MASK)) != owner))
+    cov = min(cov, smoothstep(0.0, band, f.x));
+  if (1.0 - f.x < band &&
+      (tc.x + 1 >= int(uMapSize.x) ||
+       (texelFetch(uTileTex, tc + ivec2(1, 0), 0).r & uint(OWNER_MASK)) != owner))
+    cov = min(cov, smoothstep(0.0, band, 1.0 - f.x));
+  if (f.y < band &&
+      (tc.y == 0 ||
+       (texelFetch(uTileTex, tc + ivec2(0, -1), 0).r & uint(OWNER_MASK)) != owner))
+    cov = min(cov, smoothstep(0.0, band, f.y));
+  if (1.0 - f.y < band &&
+      (tc.y + 1 >= int(uMapSize.y) ||
+       (texelFetch(uTileTex, tc + ivec2(0, 1), 0).r & uint(OWNER_MASK)) != owner))
+    cov = min(cov, smoothstep(0.0, band, 1.0 - f.y));
+  return cov;
+}
+
 void main() {
   ivec2 tc = ivec2(floor(vWorldPos));
   if (tc.x < 0 || tc.y < 0 || tc.x >= int(uMapSize.x) || tc.y >= int(uMapSize.y)) discard;
@@ -60,7 +89,18 @@ void main() {
         if (checker) bc *= uDefenseCheckerDarken;
       }
     }
-    fragColor = vec4(bc, 1.0);
+    // Glowing owner-colour border (concept sketch): lift the border
+    // colour toward a brighter, more saturated version of itself, then
+    // ease alpha toward the neighbouring territory (floor of 72% keeps
+    // the line legible) with a bright rim at the very edge, instead of
+    // a hard pixel step.
+    if (uAltView == 0) {
+      float luma = dot(bc, vec3(0.299, 0.587, 0.114));
+      bc = clamp(mix(vec3(luma), bc, 1.25) * 1.14 + 0.045, 0.0, 1.0);
+    }
+    float cov = edgeCoverage(owner, tc);
+    bc = mix(bc, vec3(1.0), (1.0 - cov) * 0.32);
+    fragColor = vec4(bc, mix(0.72, 1.0, cov));
     return;
   }
 

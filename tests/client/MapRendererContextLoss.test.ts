@@ -2,7 +2,6 @@ import type { Config } from "@openfront/engine-lib/configuration/Config";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MapRenderer } from "../../src/client/render/gl/MapRenderer";
 import type { RenderSettings } from "../../src/client/render/gl/RenderSettings";
-import type { SeasonalArt } from "../../src/client/render/gl/SeasonalArt";
 import type { RendererConfig } from "../../src/client/render/types";
 
 const stub = vi.hoisted(() => ({
@@ -42,7 +41,7 @@ globalThis.ResizeObserver ??= class {
   disconnect() {}
 } as unknown as typeof ResizeObserver;
 
-function makeRenderer(seasonal?: SeasonalArt): {
+function makeRenderer(): {
   view: MapRenderer;
   canvas: HTMLCanvasElement;
 } {
@@ -56,7 +55,6 @@ function makeRenderer(seasonal?: SeasonalArt): {
     {} as RenderSettings,
     undefined,
     undefined,
-    seasonal,
   );
   return { view, canvas };
 }
@@ -103,20 +101,6 @@ describe("MapRenderer context loss", () => {
     const spy = vi.spyOn(view["renderer"]!, "flushTileDrip");
     view.flushTileDrip();
     expect(spy).toHaveBeenCalledOnce();
-    view.dispose();
-  });
-
-  it("keeps seasonal art across a restore", () => {
-    const seasonal = { unitAtlasPath: "x.png" } as unknown as SeasonalArt;
-    const { view, canvas } = makeRenderer(seasonal);
-
-    canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
-    canvas.dispatchEvent(new Event("webglcontextrestored"));
-
-    expect(stub.constructorArgs.map((args) => args[args.length - 1])).toEqual([
-      seasonal,
-      seasonal,
-    ]);
     view.dispose();
   });
 

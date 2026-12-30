@@ -27,7 +27,181 @@ export type WarshipState = {
   // transport kills and trade captures (see UnitImpl.addVeterancyProgress).
   veterancy: number;
   veterancyProgress: number;
+  // Player orders for special naval units (sub/destroyer/carrier):
+  // sail directly to orderedMoveTile, or hunt orderedTargetId.
+  orderedMoveTile?: TileRef;
+  orderedTargetId?: number;
+  // Why an ordered attack is not firing yet (rodada 29/12n):
+  // OrderedAttackBlock code set by the engine each tick the order
+  // stands (pursuing out of range / waiting out the war warning /
+  // birth shield / treaty just broken / invalid target), cleared
+  // when the weapon fires or the order ends. The command bar
+  // shows it in PT-BR/EN: without it, a destroyer/submarine
+  // shadowing its target through the 60s declaration window read
+  // as "clica atacar e nao obedece" (feedback 2026-12-29).
+  orderedAttackBlock?: number;
+  // Tick the main weapon is ready again (cooldown display).
+  weaponReadyTick?: number;
+  // Carrier plane sortie state (CarrierPlane units only): outbound to
+  // the target, returning to its carrier, or diverting to a friendly
+  // port because the carrier is gone. Mirrored into `state` above
+  // (patrolling = outbound, retreating = returning/diverting) and
+  // `patrolTile` (current destination) so the packed unit updates the
+  // client already receives carry it without a format change.
+  planeState?: "outbound" | "returning" | "diverting";
+  // Unit id of the carrier this plane launched from.
+  carrierId?: number;
+  // --- Naval level + special-weapon state (rodada 28/12) ---
+  // Naval level = home-port level (warship/submarine/destroyer/
+  // carrier/mine/plane). Mirrored into UnitUpdate.level for these
+  // types; the exact home-port/frozen/rebase rule is documented in
+  // packages/engine/src/game/NavalLevel.ts.
+  navalLevel?: number;
+  // Unit id of the port this ship was built at (its home port).
+  homePortId?: number;
+  // Stealth units (submarine/mine): visible to enemies until this
+  // tick after attacking; after it, hidden again unless an enemy
+  // destroyer's sonar covers the unit. Owner/allies always see it.
+  revealedUntilTick?: number;
+  // Destroyer AA magazine: shells left / capacity at its naval
+  // level / tick the next shell finishes reloading (undefined when
+  // full). AA fires only at carrier planes, never at MIRV/nukes.
+  aaAmmo?: number;
+  aaAmmoMax?: number;
+  aaNextReloadTick?: number;
+  // Destroyer mine planting: tick it may plant again, current gold
+  // cost of its next mine, and the water tile it was ordered to
+  // plant at (it sails there, then plants within plant range).
+  minePlantReadyTick?: number;
+  minePlantCost?: number;
+  orderedPlantTile?: TileRef;
+  // Destroyer atomic launch (rodada 29/12): tick this destroyer may
+  // launch another atom bomb. Engine-enforced and snapshotted with
+  // the unit, like minePlantReadyTick, and packed for the client
+  // button. See DestroyerNukeExecution.
+  nukeLaunchReadyTick?: number;
+  // Planted mine (rodada 29/12d): tick from which a destroyer may
+  // sweep this mine. For navalMineSettleTicks after planting the
+  // mine is already armed (it detonates) but still settling on its
+  // mooring, so sonar cannot clear it yet — planting into disputed
+  // water is not instantly erased by the destroyers already there.
+  // Undefined = sweepable now (scenario/adopted/pre-round mines).
+  mineSweepableTick?: number;
+  // Carrier air wing: planes airborne now / max at its naval level
+  // / tick the next plane slot is ready (launch interval or rearm).
+  planesAirborne?: number;
+  maxPlanes?: number;
+  // Carrier only (Matheus 2026-12-29, finite wing): planes the
+  // carrier actually OWNS now (ready + airborne + rearming/
+  // building). A destroyed plane does NOT regenerate: this count
+  // drops and only a paid replacement (build_carrier_plane) or a
+  // diverted plane landing from another carrier raises it again.
+  // Display "Aviões: planesInWing/maxPlanes".
+  planesInWing?: number;
+  nextPlaneReadyTick?: number;
+  // Submarine: torpedoes in its next salvo at its naval level.
+  torpedoesPerSalvo?: number;
+  // Carrier only: rearm-ready tick of each landed/lost plane slot
+  // still rearming. Engine bookkeeping; not packed for the client
+  // (nextPlaneReadyTick/planesAirborne/maxPlanes are the display).
+  planeRearmReadyTicks?: number[];
+  // --- Land air force (2026-12-29) ---
+  // Fighter/Bomber: level = home airfield's level (same frozen/
+  // rebase spirit as naval level; see execution/AirForceExecution).
+  airLevel?: number;
+  // Unit id of the airfield this aircraft is based at.
+  homeAirfieldId?: number;
+  // Airfield only: aircraft based here now / capacity at its level
+  // (min(level, 3), mirroring the carrier air wing).
+  aircraftAssigned?: number;
+  aircraftCapacity?: number;
+  // Destroyer defensive line (Matheus 2026-12-29): anchor station
+  // of the AA/sonar screen; undefined = not in line mode. Any
+  // move/attack order clears it.
+  defensiveLineAnchor?: TileRef;
+  // Bomber escort toggle (Matheus 2026-12-29): undefined/true = a
+  // free fighter launches with the sortie; false = flies alone.
+  escortEnabled?: boolean;
+  // Fighter only: bomber this fighter is escorting right now.
+  escortBomberId?: number;
+  // Fighter only: last ship that shot it (revide rule) + tick.
+  lastAttackerUnitId?: number;
+  lastAttackerTick?: number;
 };
+
+/** orderedAttackBlock codes (WarshipState, rodada 29/12n). */
+export const OrderedAttackBlock = {
+  /** Out of weapon range: sailing to close (1.5x pursuit). */
+  Pursuing: 1,
+  /** Peace: war declared, waiting out the 60s warning window. */
+  WaitingWar: 2,
+  /** Target under the birth shield: cannot be attacked yet. */
+  BirthShield: 3,
+  /** Treaty just broken by this order: warning window applies. */
+  TreatyBroken: 4,
+  /** Target invalid/friendly for this unit: order refused. */
+  InvalidTarget: 5,
+} as const;
+
+/**
+ * Destroyer atomic launch (rodada 29/12, pedido do Matheus:
+ * "destroyers podem lancar bombas atomicas porem com raio
+ * limitado"). Shared engine/client constants — they live here, not
+ * in Config.ts, because that file was owned by another front this
+ * round; integration may move them into Config as
+ * destroyerNukeRange()/destroyerNukeCooldownTicks() later.
+ *
+ * Range 200 tiles: a silo launches globally, so 200 is a hard
+ * tactical leash — the destroyer must sail into the theatre. It
+ * sits above the land bomber radius (175, rodada 29/12n), below
+ * the carrier plane strike radius (220), and above
+ * the SAM launcher's maximum range (150), so a destroyer can loose
+ * from outside a maxed SAM umbrella's edge, but the bomb itself
+ * still flies through that umbrella and stays SAM-interceptable
+ * (and, per the parallel AA rule, destroyer-AA-interceptable).
+ *
+ * Cost: twice the silo atom bomb (750k -> 1.5M). The premium pays
+ * for needing no silo (1M + cooldown queue) and for a mobile
+ * launch platform; the engine derives it as 2x the AtomBomb unit
+ * cost so gold multipliers/cheats keep applying, and this constant
+ * is the nominal price the client button shows.
+ *
+ * Cooldown (rodada 29/12d, feedback do Matheus jogando: 4 min was
+ * far too long): 60s at naval level 1, shrinking as the home port
+ * levels up — 60/50/40/30/20s for levels 1/2/3/4/5+, the same
+ * home-port level that scales AA/salvo/planes. The 1.5M gold cost
+ * per launch is what stops a flotilla carpet-nuking a coast; the
+ * cooldown only paces a single hull.
+ */
+/** Replacement carrier plane (Matheus 2026-12-29): the wing is
+ *  finite, a lost plane is rebuilt paying this, never respawned
+ *  free. Under a fighter (600k), like a real carrier jet vs a
+ *  land fighter, and far under the 10M hull it flies from. */
+export const CARRIER_PLANE_COST = 500_000;
+/**
+ * Airfield upgrade cost by CURRENT level (Matheus 2026-12-29):
+ * building one is comparatively cheap (200k), levelling it gets
+ * dearer every level — L1->2 400k, L2->3 800k, L3->4 1.6M,
+ * L4->5 3.2M, capped 6.4M. Capacity/damage ride on this level,
+ * so a maxed base is a real investment, not a formality.
+ */
+export function airfieldUpgradeCost(currentLevel: number): bigint {
+  const level = Math.max(1, Math.floor(currentLevel) || 1);
+  return BigInt(Math.min(6_400_000, 200_000 * 2 ** level));
+}
+/** Ticks a paid replacement takes to be ready on deck (30s). */
+export const CARRIER_PLANE_BUILD_TICKS = 300;
+export const DESTROYER_NUKE_RANGE = 200;
+export const DESTROYER_NUKE_COST = 1_500_000;
+export const DESTROYER_NUKE_COST_MULTIPLIER = 2;
+/** Level-1 cooldown; higher naval levels reload faster (below). */
+export const DESTROYER_NUKE_COOLDOWN_TICKS = 60 * 10; // 60s
+/** Ticks between atom-bomb launches for a destroyer at this naval
+ *  level (= home-port level): 60/50/40/30/20s, capped at level 5. */
+export function destroyerNukeCooldownTicks(navalLevel: number): Tick {
+  const level = Math.min(5, Math.max(1, Math.floor(navalLevel) || 1));
+  return (70 - 10 * level) * 10;
+}
 
 export type TransportShipState = {
   isRetreating: boolean;
@@ -220,6 +394,17 @@ export enum UnitType {
   MIRVWarhead = "MIRV Warhead",
   Train = "Train",
   Factory = "Factory",
+  // Special naval units (fatia 6): stealth submarine, sonar destroyer,
+  // aircraft carrier + its plane, and the naval mine.
+  Submarine = "Submarine",
+  Destroyer = "Destroyer",
+  AircraftCarrier = "Aircraft Carrier",
+  CarrierPlane = "Carrier Plane",
+  NavalMine = "Naval Mine",
+  // Land air force (2026-12-29): airfield structure + its aircraft.
+  Airfield = "Airfield",
+  Fighter = "Fighter",
+  Bomber = "Bomber",
 }
 
 export enum TrainType {
@@ -240,6 +425,73 @@ export const BuildableAttacks = unitTypeGroup([
   UnitType.HydrogenBomb,
   UnitType.MIRV,
   UnitType.Warship,
+  UnitType.Submarine,
+  UnitType.Destroyer,
+  UnitType.AircraftCarrier,
+  // NavalMine is NOT buildable at a port (rodada 28/12): only a
+  // destroyer plants mines, via the plant_mine intent/order.
+  // Land aircraft are built at an airfield with a free slot.
+  UnitType.Fighter,
+  UnitType.Bomber,
+] as const);
+
+/** Aircraft that fly sorties from a base (carrier or airfield). */
+export const Aircraft = unitTypeGroup([
+  UnitType.CarrierPlane,
+  UnitType.Fighter,
+  UnitType.Bomber,
+] as const);
+
+/** Docked aircraft (Matheus 2026-12-29): parked at its base, it
+ * renders no sprite and is not a direct target — kill the base to
+ * kill the planes allocated there. Airborne it is normal. */
+export function isDockedAircraft(
+  type: UnitType,
+  state: WarshipState | undefined,
+): boolean {
+  return Aircraft.has(type) && state?.state === "docked";
+}
+
+/** Land-based aircraft whose level is their home airfield's level. */
+export const AirLevelAircraft = unitTypeGroup([
+  UnitType.Fighter,
+  UnitType.Bomber,
+] as const);
+
+/** Ships whose level is their home port's level (see NavalLevel). */
+export const NavalLevelShips = unitTypeGroup([
+  UnitType.Warship,
+  UnitType.Submarine,
+  UnitType.Destroyer,
+  UnitType.AircraftCarrier,
+  UnitType.CarrierPlane,
+  UnitType.NavalMine,
+] as const);
+
+/** Ships that patrol around a tile and can be re-tasked like a warship. */
+export const PatrolShips = unitTypeGroup([
+  UnitType.Warship,
+  UnitType.Submarine,
+  UnitType.Destroyer,
+  UnitType.AircraftCarrier,
+] as const);
+
+/**
+ * Units the player can select and order (move/patrol/attack) with the
+ * special command bar: special ships + land aircraft.
+ */
+export const CommandableUnits = unitTypeGroup([
+  UnitType.Submarine,
+  UnitType.Destroyer,
+  UnitType.AircraftCarrier,
+  UnitType.Fighter,
+  UnitType.Bomber,
+] as const);
+
+/** Hidden from enemies without a friendly destroyer's sonar nearby. */
+export const StealthUnits = unitTypeGroup([
+  UnitType.Submarine,
+  UnitType.NavalMine,
 ] as const);
 
 export const Structures = unitTypeGroup([
@@ -249,6 +501,7 @@ export const Structures = unitTypeGroup([
   UnitType.MissileSilo,
   UnitType.Port,
   UnitType.Factory,
+  UnitType.Airfield,
 ] as const);
 
 export const BuildMenus = unitTypeGroup([
@@ -484,6 +737,13 @@ export enum MessageType {
   DONATION_RECEIVED,
   CHAT,
   RENEW_ALLIANCE,
+  WAR_DECLARED,
+  ATTACK_BLOCKED,
+  PEACE,
+  TREATY,
+  GENERAL_LEVEL_UP,
+  ULTIMATUM,
+  EMBARGO,
 }
 
 // Message categories used for filtering events in the EventsDisplay
@@ -519,6 +779,13 @@ export const MESSAGE_TYPE_CATEGORIES: Record<MessageType, MessageCategory> = {
   [MessageType.DONATION_SENT]: MessageCategory.TRADE,
   [MessageType.DONATION_RECEIVED]: MessageCategory.TRADE,
   [MessageType.CHAT]: MessageCategory.CHAT,
+  [MessageType.WAR_DECLARED]: MessageCategory.ATTACK,
+  [MessageType.ATTACK_BLOCKED]: MessageCategory.ATTACK,
+  [MessageType.PEACE]: MessageCategory.ALLIANCE,
+  [MessageType.TREATY]: MessageCategory.ALLIANCE,
+  [MessageType.GENERAL_LEVEL_UP]: MessageCategory.ALLIANCE,
+  [MessageType.ULTIMATUM]: MessageCategory.ATTACK,
+  [MessageType.EMBARGO]: MessageCategory.TRADE,
 } as const;
 
 /**

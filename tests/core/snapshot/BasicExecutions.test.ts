@@ -13,6 +13,7 @@ import { BoatRetreatExecution } from "@openfront/engine/execution/BoatRetreatExe
 import { CityExecution } from "@openfront/engine/execution/CityExecution";
 import { DefensePostExecution } from "@openfront/engine/execution/DefensePostExecution";
 import { DeleteUnitExecution } from "@openfront/engine/execution/DeleteUnitExecution";
+import { DiplomacyExecution } from "@openfront/engine/execution/diplomacy/DiplomacyExecution";
 import { DonateGoldExecution } from "@openfront/engine/execution/DonateGoldExecution";
 import { DonateTroopsExecution } from "@openfront/engine/execution/DonateTroopExecution";
 import { EmbargoAllExecution } from "@openfront/engine/execution/EmbargoAllExecution";
@@ -166,6 +167,8 @@ describe("basic execution snapshots", () => {
         new MoveWarshipExecution(a, [1, 2, 2], game.ref(1, 1)),
         new DonateGoldExecution(a, b.id(), null),
         new DonateTroopsExecution(a, "nobody", 100),
+        new DiplomacyExecution("declareWar", a, c.id()),
+        new DiplomacyExecution("proposePeace", c, a.id()),
       );
       // Everything pending.
       await expectSnapshotRoundTrip(game, MAP, 0);

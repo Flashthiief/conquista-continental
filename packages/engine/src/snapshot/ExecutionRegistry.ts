@@ -1,15 +1,25 @@
 // Every entry is `<ClassName>Snapshot`, exported next to its class.
+import {
+  AirfieldExecutionSnapshot,
+  BomberExecutionSnapshot,
+  EscortToggleExecutionSnapshot,
+  FighterExecutionSnapshot,
+} from "../execution/AirForceExecution";
 import { AllianceExtensionExecutionSnapshot } from "../execution/alliance/AllianceExtensionExecution";
 import { AllianceRejectExecutionSnapshot } from "../execution/alliance/AllianceRejectExecution";
 import { AllianceRequestExecutionSnapshot } from "../execution/alliance/AllianceRequestExecution";
 import { BreakAllianceExecutionSnapshot } from "../execution/alliance/BreakAllianceExecution";
 import { AttackExecutionSnapshot } from "../execution/AttackExecution";
 import { BoatRetreatExecutionSnapshot } from "../execution/BoatRetreatExecution";
+import { BuildCarrierPlaneExecutionSnapshot } from "../execution/BuildCarrierPlaneExecution";
 import { CityExecutionSnapshot } from "../execution/CityExecution";
 import { ConstructionExecutionSnapshot } from "../execution/ConstructionExecution";
 import { CrowdControlExecutionSnapshot } from "../execution/CrowdControlExecution";
 import { DefensePostExecutionSnapshot } from "../execution/DefensePostExecution";
+import { DefensiveLineExecutionSnapshot } from "../execution/DefensiveLineExecution";
 import { DeleteUnitExecutionSnapshot } from "../execution/DeleteUnitExecution";
+import { DestroyerNukeExecutionSnapshot } from "../execution/DestroyerNukeExecution";
+import { DiplomacyExecutionSnapshot } from "../execution/diplomacy/DiplomacyExecution";
 import { DonateGoldExecutionSnapshot } from "../execution/DonateGoldExecution";
 import { DonateTroopsExecutionSnapshot } from "../execution/DonateTroopExecution";
 import { DoomsdayClockExecutionSnapshot } from "../execution/DoomsdayClockExecution";
@@ -17,6 +27,7 @@ import { EmbargoAllExecutionSnapshot } from "../execution/EmbargoAllExecution";
 import { EmbargoExecutionSnapshot } from "../execution/EmbargoExecution";
 import { EmojiExecutionSnapshot } from "../execution/EmojiExecution";
 import { FactoryExecutionSnapshot } from "../execution/FactoryExecution";
+import { GeneralExecutionSnapshot } from "../execution/general/GeneralExecution";
 import { MarkDisconnectedExecutionSnapshot } from "../execution/MarkDisconnectedExecution";
 import { MirvExecutionSnapshot } from "../execution/MIRVExecution";
 import { MissileSiloExecutionSnapshot } from "../execution/MissileSiloExecution";
@@ -25,6 +36,7 @@ import { NationExecutionSnapshot } from "../execution/NationExecution";
 import { NoOpExecutionSnapshot } from "../execution/NoOpExecution";
 import { NukeExecutionSnapshot } from "../execution/NukeExecution";
 import { PauseExecutionSnapshot } from "../execution/PauseExecution";
+import { PlantMineExecutionSnapshot } from "../execution/PlantMineExecution";
 import { PlayerExecutionSnapshot } from "../execution/PlayerExecution";
 import { PortExecutionSnapshot } from "../execution/PortExecution";
 import { QuickChatExecutionSnapshot } from "../execution/QuickChatExecution";
@@ -35,6 +47,14 @@ import { SAMMissileExecutionSnapshot } from "../execution/SAMMissileExecution";
 import { ShellExecutionSnapshot } from "../execution/ShellExecution";
 import { SpawnExecutionSnapshot } from "../execution/SpawnExecution";
 import { SpawnTimerExecutionSnapshot } from "../execution/SpawnTimerExecution";
+import { SpecialAttackExecutionSnapshot } from "../execution/SpecialAttackExecution";
+import {
+  AircraftCarrierExecutionSnapshot,
+  CarrierPlaneExecutionSnapshot,
+  DestroyerExecutionSnapshot,
+  NavalMineExecutionSnapshot,
+  SubmarineExecutionSnapshot,
+} from "../execution/SpecialNavalExecution";
 import { TargetPlayerExecutionSnapshot } from "../execution/TargetPlayerExecution";
 import { TradeShipExecutionSnapshot } from "../execution/TradeShipExecution";
 import { TrainExecutionSnapshot } from "../execution/TrainExecution";
@@ -65,6 +85,7 @@ export const EXECUTION_SNAPSHOT_TYPES = [
   CrowdControlExecutionSnapshot,
   DefensePostExecutionSnapshot,
   DeleteUnitExecutionSnapshot,
+  DiplomacyExecutionSnapshot,
   DonateGoldExecutionSnapshot,
   DonateTroopsExecutionSnapshot,
   DoomsdayClockExecutionSnapshot,
@@ -72,10 +93,16 @@ export const EXECUTION_SNAPSHOT_TYPES = [
   EmbargoExecutionSnapshot,
   EmojiExecutionSnapshot,
   FactoryExecutionSnapshot,
+  GeneralExecutionSnapshot,
   MarkDisconnectedExecutionSnapshot,
   MirvExecutionSnapshot,
   MissileSiloExecutionSnapshot,
   MoveWarshipExecutionSnapshot,
+  SpecialAttackExecutionSnapshot,
+  PlantMineExecutionSnapshot,
+  BuildCarrierPlaneExecutionSnapshot,
+  DefensiveLineExecutionSnapshot,
+  DestroyerNukeExecutionSnapshot,
   NationExecutionSnapshot,
   NoOpExecutionSnapshot,
   NukeExecutionSnapshot,
@@ -88,6 +115,15 @@ export const EXECUTION_SNAPSHOT_TYPES = [
   SAMLauncherExecutionSnapshot,
   SAMMissileExecutionSnapshot,
   ShellExecutionSnapshot,
+  SubmarineExecutionSnapshot,
+  DestroyerExecutionSnapshot,
+  AircraftCarrierExecutionSnapshot,
+  CarrierPlaneExecutionSnapshot,
+  NavalMineExecutionSnapshot,
+  AirfieldExecutionSnapshot,
+  FighterExecutionSnapshot,
+  BomberExecutionSnapshot,
+  EscortToggleExecutionSnapshot,
   SpawnExecutionSnapshot,
   SpawnTimerExecutionSnapshot,
   TargetPlayerExecutionSnapshot,

@@ -121,10 +121,10 @@ export function encodeTerrainTile(
   const terrainColors = {
     ocean: oceanColor ?? DEEP_WATER_BASE,
     shoreWater: [100, 143, 255],
-    sand: sandColor ?? [204, 203, 158],
-    plains: plainsColor ?? [190, 220, 138],
-    highland: highlandColor ?? [200, 183, 138],
-    mountain: mountainColor ?? [230, 230, 230],
+    sand: sandColor ?? [214, 196, 138],
+    plains: plainsColor ?? [116, 169, 92],
+    highland: highlandColor ?? [183, 162, 110],
+    mountain: mountainColor ?? [201, 207, 201],
     peak: backgroundColor ?? BACKGROUND_BASE,
   };
 
@@ -137,20 +137,21 @@ export function encodeTerrainTile(
     [r, g, b] = terrainColors.sand;
   } else if (isLand) {
     if (magnitude < 10) {
-      // Plains
+      // Plains: richer, deeper green as elevation rises, so relief
+      // reads even under the translucent territory fill.
       const base = terrainColors.plains;
 
-      r = base[0];
-      g = base[1] - 2 * magnitude;
-      b = base[2];
+      r = Math.max(0, base[0] - magnitude);
+      g = base[1] - 3 * magnitude;
+      b = Math.max(0, base[2] - magnitude);
     } else if (magnitude < 20) {
-      // Highland
+      // Highland: warm dry tones lightening toward the peaks.
       const base = terrainColors.highland;
       const m = magnitude - 10;
 
-      r = Math.min(255, base[0] + 2 * m);
+      r = Math.min(255, base[0] + 3 * m);
       g = Math.min(255, base[1] + 2 * m);
-      b = Math.min(255, base[2] + 2 * m);
+      b = Math.min(255, base[2] + m);
     } else {
       // Mountain
       const base = terrainColors.mountain;
@@ -161,26 +162,43 @@ export function encodeTerrainTile(
       b = Math.min(255, base[2] + m);
     }
   } else if (isShoreline) {
-    // Shoreline water — computed dynamically by blending 70% ocean color and 30% white
+    // Shoreline water: pale teal foam over the shallows (concept-sketch
+    // coast), derived from the ocean colour so custom palettes follow.
     const base = oceanColor ?? DEEP_WATER_BASE;
-    r = Math.round(0.7 * base[0] + 76.5);
-    g = Math.round(0.7 * base[1] + 76.5);
-    b = Math.round(0.7 * base[2] + 76.5);
+    r = Math.round(base[0] * 0.45 + 105);
+    g = Math.round(base[1] * 0.45 + 128);
+    b = Math.round(base[2] * 0.45 + 124);
   } else {
-    // Deep water — darkens with depth (magnitude). The base color sets the
-    // shallowest (brightest) shade; the per-depth gradient is preserved by
-    // subtracting the depth from each channel.
-    const m = Math.min(magnitude, 10);
+    // Open water with real depth: bright teal shallows easing into deep
+    // petrol navy. The old gradient subtracted at most 10 per channel
+    // (a nearly flat sea); this one spans most of the way to the deep
+    // colour, with a sqrt curve so the shelf near the coast shows.
     const base = terrainColors.ocean;
-    r = Math.max(0, base[0] - m);
-    g = Math.max(0, base[1] - m);
-    b = Math.max(0, base[2] - m);
+    const depth = Math.sqrt(Math.min(magnitude, 14) / 14);
+    // Shallow end: ocean lifted toward teal. Deep end: ocean sunk
+    // toward petrol navy.
+    const shallow = [
+      base[0] + (45 - base[0]) * 0.45,
+      base[1] + (160 - base[1]) * 0.45,
+      base[2] + (165 - base[2]) * 0.45,
+    ];
+    const deep = [
+      base[0] + (4 - base[0]) * 0.72,
+      base[1] + (32 - base[1]) * 0.72,
+      base[2] + (48 - base[2]) * 0.72,
+    ];
+    r = Math.round(shallow[0] + (deep[0] - shallow[0]) * depth);
+    g = Math.round(shallow[1] + (deep[1] - shallow[1]) * depth);
+    b = Math.round(shallow[2] + (deep[2] - shallow[2]) * depth);
   }
 
   out[offset] = r;
   out[offset + 1] = g;
   out[offset + 2] = b;
-  out[offset + 3] = 255;
+  // Alpha is a water mask for the terrain shader (foam/shimmer), not
+  // opacity: land/impassable 255, shoreline water 110, open water 0.
+  // Bilinear/mip filtering turns the coast into a smooth foam band.
+  out[offset + 3] = isLand ? 255 : isShoreline ? 110 : 0;
 }
 
 export function buildTerrainRGBA(

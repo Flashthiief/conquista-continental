@@ -66,32 +66,82 @@ export class ShellExecution implements Execution {
     }
 
     for (let i = 0; i < 3; i++) {
+      // AA proximity fuse vs carrier planes: a plane flies 4 tiles a
+      // tick, faster than the shell's 3, and crosses it head-on
+      // without ever sharing its exact tile, so warship retaliation
+      // against planes could never land (the plane either vanished
+      // untouched or, at the old 100 HP, read as a kamikaze). A shell
+      // passing within 2 tiles of the plane detonates on it.
+      if (
+        (this.target.type() === UnitType.CarrierPlane ||
+          this.target.type() === UnitType.Fighter ||
+          this.target.type() === UnitType.Bomber) &&
+        this.mg.manhattanDist(this.shell.tile(), this.target.tile()) <= 2
+      ) {
+        this.hitTarget();
+        return;
+      }
       const result = this.pathFinder.next(
         this.shell.tile(),
         this.target.tile(),
       );
       if (result.status === PathStatus.COMPLETE) {
-        this.active = false;
-        const targetType = this.target.type();
-        const targetWasActive = this.target.isActive();
-        this.target.modifyHealth(-this.effectOnTarget(), this._owner);
-        // Award veterancy to the firing warship when this shell lands the
-        // killing blow on an enemy warship or transport ship.
-        if (
-          targetWasActive &&
-          !this.target.isActive() &&
-          this.ownerUnit.isActive() &&
-          this.ownerUnit.type() === UnitType.Warship
-        ) {
-          this.ownerUnit.recordKill(targetType);
-        }
-        this.shell.setReachedTarget();
-        this.shell.delete(false);
+        this.hitTarget();
         return;
       } else if (result.status === PathStatus.NEXT) {
         this.shell.move(result.node);
       }
     }
+  }
+
+  private hitTarget(): void {
+    this.active = false;
+    const targetType = this.target.type();
+    const targetWasActive = this.target.isActive();
+    // Submarine immunity (rodada 29/12): only a destroyer torpedo
+    // or another submarine can damage a submarine — a warship or
+    // coastal-defence shell that somehow reaches one does nothing.
+    // Missiles in flight are likewise never shell targets (SAMs and
+    // destroyer AA vs AtomBomb own interception).
+    if (
+      // Docked planes take no direct damage; kill the base (29/12k).
+      !(
+        (targetType === UnitType.Fighter ||
+          targetType === UnitType.Bomber ||
+          targetType === UnitType.CarrierPlane) &&
+        this.target.warshipState().state === "docked"
+      ) &&
+      targetType !== UnitType.Submarine &&
+      targetType !== UnitType.AtomBomb &&
+      targetType !== UnitType.HydrogenBomb &&
+      targetType !== UnitType.MIRV &&
+      targetType !== UnitType.MIRVWarhead
+    ) {
+      this.target.modifyHealth(-this.effectOnTarget(), this._owner);
+      // Revide (Matheus 2026-12-29): a fighter answers the ship
+      // that shot it, so record the firing unit on the fighter.
+      if (
+        this.target.type() === UnitType.Fighter &&
+        this.target.isActive()
+      ) {
+        this.target.updateWarshipState({
+          lastAttackerUnitId: this.ownerUnit.id(),
+          lastAttackerTick: this.mg.ticks(),
+        });
+      }
+    }
+    // Award veterancy to the firing warship when this shell lands the
+    // killing blow on an enemy warship or transport ship.
+    if (
+      targetWasActive &&
+      !this.target.isActive() &&
+      this.ownerUnit.isActive() &&
+      this.ownerUnit.type() === UnitType.Warship
+    ) {
+      this.ownerUnit.recordKill(targetType);
+    }
+    this.shell!.setReachedTarget();
+    this.shell!.delete(false);
   }
 
   private effectOnTarget(): number {

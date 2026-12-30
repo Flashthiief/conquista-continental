@@ -181,6 +181,13 @@ const EVENT_ICONS: Record<MessageType, OfIconName> = {
   [MessageType.DONATION_RECEIVED]: "donate-gold",
   [MessageType.CHAT]: "chat",
   [MessageType.RENEW_ALLIANCE]: "alliance",
+  [MessageType.WAR_DECLARED]: "sword",
+  [MessageType.ATTACK_BLOCKED]: "sword",
+  [MessageType.PEACE]: "alliance",
+  [MessageType.TREATY]: "alliance",
+  [MessageType.GENERAL_LEVEL_UP]: "alliance",
+  [MessageType.ULTIMATUM]: "sword",
+  [MessageType.EMBARGO]: "embargo",
 };
 
 // Good news about gold or troops: important, but not a warning, so it reads
@@ -316,6 +323,10 @@ export class EventsDisplay extends LitElement implements Controller {
   private userSettings = new UserSettings();
 
   @state() private _isVisible: boolean = false;
+  // War declaration involving me or my ally (2026-12-29): banner +
+  // discreet pulsing purple screen border for a few seconds.
+  @state() private warAlert: { text: string; untilTick: number } | null =
+    null;
 
   @query(".events-container")
   private _eventsContainer?: HTMLDivElement;
@@ -443,6 +454,7 @@ export class EventsDisplay extends LitElement implements Controller {
     this.drawn.clear();
     this.active = false;
     this._isVisible = false;
+    this.warAlert = null;
     this.requestUpdate();
   }
 
@@ -805,8 +817,17 @@ export class EventsDisplay extends LitElement implements Controller {
   ): Record<string, string | number> {
     let params = event.params ?? {};
     if (
+      (event.message === "events_display.general_auto_pick_class" ||
+        event.message === "events_display.general_auto_pick_talent") &&
+      typeof params.choice === "string"
+    ) {
+      params = { ...params, choice: translateText(params.choice) };
+    }
+    if (
       (event.message === "events_display.missile_intercepted" ||
-        event.message === "events_display.unit_destroyed") &&
+        event.message === "events_display.unit_destroyed" ||
+        event.message === "events_display.aircraft_lost_no_airfield" ||
+        event.message === "events_display.carrier_plane_lost_no_base") &&
       typeof params.unit === "string" &&
       params.unit.startsWith("unit_type.")
     ) {
@@ -862,6 +883,15 @@ export class EventsDisplay extends LitElement implements Controller {
       text = sentence(event.message, params, strong);
     }
 
+    if (
+      event.message === "events_display.war_declared_incoming" ||
+      event.message === "events_display.war_declared_ally"
+    ) {
+      this.warAlert = {
+        text: text.description,
+        untilTick: this.game.ticks() + 50,
+      };
+    }
     const unitView =
       event.unitID !== undefined ? this.game.unit(event.unitID) : undefined;
     this.addEvent({
@@ -1470,7 +1500,25 @@ export class EventsDisplay extends LitElement implements Controller {
     // warning cannot wait behind the log's queue: it has a region of its own
     // that interrupts.
     const spoken = this.events.filter((event) => event.spoken !== undefined);
+    const warAlert =
+      this.warAlert !== null && this.game.ticks() < this.warAlert.untilTick
+        ? this.warAlert
+        : null;
     return html`
+      ${
+        warAlert
+          ? html`<div
+              class="pointer-events-none fixed inset-0 z-[1100] border-4 border-purple-500/70 shadow-[inset_0_0_60px_rgba(168,85,247,0.45)] animate-pulse motion-reduce:animate-none"
+              aria-hidden="true"
+            ></div>
+            <div
+              role="alert"
+              class="pointer-events-none fixed left-1/2 top-20 z-[1101] max-w-[92vw] -translate-x-1/2 rounded-xl border border-purple-400/60 bg-[#1d1030]/92 px-4 py-2 text-center text-[15px] font-bold text-purple-100 shadow-2xl backdrop-blur-md"
+            >
+              ${warAlert.text}
+            </div>`
+          : html``
+      }
       <div
         class="${BLOCKS} w-full min-[1200px]:w-96 max-w-full"
         @keydown=${keepPressKeysFromGame}

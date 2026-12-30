@@ -90,7 +90,6 @@ describe("featured-stream panel", () => {
     // feed arrives, or leave polling stopped.
     streamsFeed.reset();
     delete (window as unknown as { Twitch?: unknown }).Twitch;
-    delete (window as unknown as { adsEnabled?: boolean }).adsEnabled;
     vi.useRealTimers();
     vi.clearAllMocks();
   });
@@ -227,7 +226,7 @@ describe("featured-stream panel", () => {
     };
 
     const open = async (adFree: boolean) => {
-      (window as unknown as { adsEnabled?: boolean }).adsEnabled = !adFree;
+      void adFree;
       const el = await mount(stream("openfrontmasters"));
       FakePlayer.last!.fire(FakePlayer.READY);
       await el.updateComplete;

@@ -51,6 +51,7 @@ import {
 } from "@openfront/engine-lib/game/TeamAssignment";
 import { TerraNulliusImpl } from "@openfront/engine-lib/game/TerraNulliusImpl";
 import { UnitGrid } from "@openfront/engine-lib/game/UnitGrid";
+import { GENERAL_XP_AWARDS } from "@openfront/engine-lib/General";
 import {
   readVersioned,
   SnapshotError,
@@ -89,12 +90,18 @@ import { AllianceRequestImpl } from "./AllianceRequestImpl";
 import {
   Alliance,
   AllianceRequest,
+  DiplomacyAttempt,
   EngineUnitInfo,
   Execution,
   Game,
   MutableAlliance,
+  PeaceProposalState,
   Player,
   PlayerIdentity,
+  TreatyProposalState,
+  TreatyState,
+  UltimatumState,
+  WarState,
   Unit,
 } from "./Game";
 import { PlayerImpl } from "./PlayerImpl";
@@ -107,6 +114,7 @@ import {
 import { Railroad } from "./Railroad";
 import { Stats } from "./Stats";
 import { StatsImpl, StatsSnapshot } from "./StatsImpl";
+import { warmSeaTiles } from "../execution/SeaNavigation";
 import { WaterManager, WaterManagerSnapshot } from "./WaterManager";
 
 export function createGame(
@@ -118,7 +126,7 @@ export function createGame(
   teamGameSpawnAreas?: TeamGameSpawnAreas,
 ): Game {
   const stats = new StatsImpl();
-  return new GameImpl(
+  const game = new GameImpl(
     humans,
     nations,
     gameMap,
@@ -127,6 +135,10 @@ export function createGame(
     stats,
     teamGameSpawnAreas,
   );
+  // Pay the sea-tile cache build at load, not inside the tick
+  // where the first special ship / defensive line appears.
+  warmSeaTiles(game);
+  return game;
 }
 
 export type CellString = string;
@@ -172,6 +184,112 @@ export class GameImpl implements Game {
   private _mirvsLaunched = 0;
   private shipStaggers = { tradeShip: 0, transportShip: 0 };
   private _nationMirvTargets = new Map<PlayerID, Tick>();
+  /**
+   * Strong-diplomacy wars, keyed by the sorted smallID pair "a:b".
+   * The pair ids are also stored in the value: warsOf/treatiesOf run
+   * for every player every tick (PlayerUpdate), and splitting the key
+   * there was a measurable hot spot in the full-game profile.
+   */
+  private _wars = new Map<
+    string,
+    {
+      a: number;
+      b: number;
+      declarerSmallID: number;
+      declaredAt: Tick;
+      activeAt: Tick;
+    }
+  >();
+  /** Pending peace offers, keyed like _wars (one offer per pair). */
+  private _peaceProposals = new Map<
+    string,
+    {
+      a: number;
+      b: number;
+      proposerSmallID: number;
+      proposedAt: Tick;
+      expiresAt: Tick;
+    }
+  >();
+  /** Active non-aggression treaties, keyed like _wars (fatia 3). */
+  private _treaties = new Map<
+    string,
+    { a: number; b: number; startedAt: Tick; expiresAt: Tick }
+  >();
+  /** Pending treaty offers, keyed like _wars (one offer per pair). */
+  private _treatyProposals = new Map<
+    string,
+    {
+      a: number;
+      b: number;
+      proposerSmallID: number;
+      proposedAt: Tick;
+      expiresAt: Tick;
+    }
+  >();
+  /**
+   * Betrayal memory: "victimSmallID:betrayerSmallID" -> count of broken
+   * alliances/treaties against the victim. Public: the nation AI (and
+   * only it, for now) prices it into alliance/treaty/war decisions.
+   */
+  private _betrayalsAgainst = new Map<string, number>();
+  /**
+   * Total just cause (2026-12-29, "traição sem espera"):
+   * "victimSmallID:betrayerSmallID" -> tick the betrayal happened.
+   * While present, the victim may declare war on / attack the
+   * betrayer with no warning window at all — breaking an alliance
+   * or a treaty forfeits the 60s protection against the victim (the
+   * betrayer still pays reputation, and still waits the normal
+   * warning when attacking anyone, the victim included). Cleared
+   * when the pair reconciles (peace / treaty / alliance) or when
+   * the victim uses it and the war goes active; the betrayal count
+   * above stays as permanent AI memory either way.
+   */
+  private _betrayalRetaliations = new Map<string, Tick>();
+  /**
+   * Betrayal exposure (2026-12-29, "o escudo cai para todos"):
+   * betrayerSmallID -> tick the exposure ends. Set by every
+   * recordBetrayal (broken alliance or treaty) for
+   * config.betrayalExposureTicks() (5 min); a fresh betrayal
+   * refreshes it. While exposed, any real player may declare /
+   * attack the betrayer with zero warning and no reputation cost.
+   * Public punishment: reconciliation with the victim clears the
+   * victim's own just cause but NOT this window — only time does.
+   * The birth shield still protects an exposed newborn, and the
+   * betrayer's own attacks still wait the normal warning.
+   */
+  private _betrayalExposure = new Map<number, Tick>();
+  /** Pending ultimatums, keyed like _wars (one per pair, either way). */
+  private _ultimatums = new Map<
+    string,
+    {
+      a: number;
+      b: number;
+      issuerSmallID: number;
+      demandGold: bigint;
+      issuedAt: Tick;
+      expiresAt: Tick;
+    }
+  >();
+  /** Ultimatum anti-spam: "issuer:target" -> tick it may issue again. */
+  private _ultimatumCooldowns = new Map<string, Tick>();
+  /**
+   * Just cause from a refused/expired ultimatum, keyed like _wars:
+   * the issuer may declare with a reduced warning until expiresAt.
+   */
+  private _ultimatumJustCauses = new Map<
+    string,
+    { a: number; b: number; issuerSmallID: number; expiresAt: Tick }
+  >();
+  /**
+   * Diplomatic embargoes (directed), "issuer:target" -> startedAt.
+   * The trade cut itself is the classic manual embargo on the player;
+   * this set marks which ones the diplomacy layer owns (public,
+   * relation effects, lifted by peace/treaty/alliance).
+   */
+  private _diplomaticEmbargoes = new Map<string, Tick>();
+  /** Embargo toggle anti-spam: "issuer:target" -> next toggle tick. */
+  private _embargoToggleCooldowns = new Map<string, Tick>();
 
   private _isPaused: boolean = false;
   private _winner: Player | Team | null = null;
@@ -540,6 +658,16 @@ export class GameImpl implements Game {
     );
     (requestor as PlayerImpl)._alliances.push(alliance);
     (recipient as PlayerImpl)._alliances.push(alliance);
+    // Diplomacy worked: an alliance cancels any declared/active war,
+    // and supersedes a non-aggression treaty between the pair.
+    this._wars.delete(this.warKey(requestor, recipient));
+    this._peaceProposals.delete(this.warKey(requestor, recipient));
+    this._treaties.delete(this.warKey(requestor, recipient));
+    this._treatyProposals.delete(this.warKey(requestor, recipient));
+    this._ultimatums.delete(this.warKey(requestor, recipient));
+    this._ultimatumJustCauses.delete(this.warKey(requestor, recipient));
+    this.clearBetrayalRetaliations(requestor, recipient);
+    this.liftDiplomaticEmbargoesBetween(requestor, recipient);
     this.stats().allianceFormed(requestor);
     this.stats().allianceFormed(recipient);
     return alliance;
@@ -647,6 +775,9 @@ export class GameImpl implements Game {
 
   executeNextTick(): GameUpdates {
     this.updates = createGameUpdatesMap();
+    this.pruneExpiredPeaceProposals();
+    this.pruneExpiredTreaties();
+    this.pruneExpiredUltimatums();
     this.tileUpdatePairs.length = 0;
     if (this.viewResyncQueued) {
       this.viewResyncQueued = false;
@@ -1134,6 +1265,21 @@ export class GameImpl implements Game {
     this._territoryVersion++;
     this._map.setOwnerID(tile, owner.smallID());
     owner._tiles.add(tile);
+    // General XP for expansion (fatia 4): 1 XP per N tiles taken after
+    // the spawn phase, capped per source in awardGeneralXp. The counter
+    // keeps this to one increment on the hot path.
+    if (
+      !this.inSpawnPhase() &&
+      previousOwner !== owner &&
+      this._config.generalEnabled() &&
+      (owner.type() === PlayerType.Human || owner.type() === PlayerType.Nation)
+    ) {
+      owner._generalTileCounter++;
+      if (owner._generalTileCounter >= GENERAL_XP_AWARDS.tilesPerExpansionXp) {
+        owner._generalTileCounter = 0;
+        owner.awardGeneralXp(1, "expansion");
+      }
+    }
     owner._lastTileChange = this._ticks;
     owner._tileChangeVersion++;
     this.updateBorders(tile);
@@ -1211,7 +1357,18 @@ export class GameImpl implements Game {
       // condition as markTraitor so that a teammate dropping their connection
       // is not recorded as having stabbed anyone in the back.
       this.stats().allianceEnded(other, duration, "brokenByOther");
+      if (this.config().strongDiplomacy()) {
+        // The victim remembers: nation AIs price this into future
+        // alliance/treaty/war decisions (fatia 3).
+        this.recordBetrayal(other, breaker);
+        other.updateRelation(breaker, -50);
+      }
     } else {
+      // No traitor mark (ally was traitor/disconnected), but breaking an
+      // alliance still costs public reputation under strong diplomacy.
+      if (this.config().strongDiplomacy()) {
+        breaker.addReputationPenalty(10);
+      }
       this.stats().allianceEnded(other, duration, null);
     }
     // The breaker's side is already counted by betray(); this call is only
@@ -1243,6 +1400,13 @@ export class GameImpl implements Game {
     const duration = this._ticks - expiring.createdAt();
     this.stats().allianceEnded(expiring.requestor(), duration, "expired");
     this.stats().allianceEnded(expiring.recipient(), duration, "expired");
+    // General XP: an alliance kept to its natural expiry (fatia 4).
+    expiring
+      .requestor()
+      .awardGeneralXp(GENERAL_XP_AWARDS.allianceKept, "diplomacy");
+    expiring
+      .recipient()
+      .awardGeneralXp(GENERAL_XP_AWARDS.allianceKept, "diplomacy");
     this.detachAlliance(expiring);
     this.addUpdate({
       type: GameUpdateType.AllianceExpired,
@@ -1293,6 +1457,1253 @@ export class GameImpl implements Game {
       this.inSpawnPhase() ||
       this.ticksSinceStart() < this.config().nationSpawnImmunityDuration()
     );
+  }
+
+  // --- Strong diplomacy (MVP fatia 1) ---
+
+  private pairIds(a: Player, b: Player): { a: number; b: number } {
+    return a.smallID() < b.smallID()
+      ? { a: a.smallID(), b: b.smallID() }
+      : { a: b.smallID(), b: a.smallID() };
+  }
+
+  private warKey(a: Player, b: Player): string {
+    const pair = this.pairIds(a, b);
+    return `${pair.a}:${pair.b}`;
+  }
+
+  private static isRealPlayer(player: Player): boolean {
+    return (
+      player.type() === PlayerType.Human || player.type() === PlayerType.Nation
+    );
+  }
+
+  warState(a: Player, b: Player): WarState | null {
+    const war = this._wars.get(this.warKey(a, b));
+    if (war === undefined) return null;
+    return {
+      declarerSmallID: war.declarerSmallID,
+      declaredAt: war.declaredAt,
+      activeAt: war.activeAt,
+      active: this._ticks >= war.activeAt,
+    };
+  }
+
+  isWarActive(a: Player, b: Player): boolean {
+    return this.warState(a, b)?.active ?? false;
+  }
+
+  isBirthShieldProtected(player: Player): boolean {
+    return (
+      this.config().strongDiplomacy() &&
+      GameImpl.isRealPlayer(player) &&
+      (this.inSpawnPhase() ||
+        this.ticksSinceStart() < this.config().birthShieldTicks())
+    );
+  }
+
+  attemptDiplomaticAttack(attacker: Player, target: Player): DiplomacyAttempt {
+    if (
+      !this.config().strongDiplomacy() ||
+      attacker === target ||
+      attacker.isOnSameTeam(target) ||
+      !GameImpl.isRealPlayer(target)
+    ) {
+      return "allowed";
+    }
+    if (this.isBirthShieldProtected(target)) {
+      if (attacker.type() === PlayerType.Human) {
+        this.displayMessage(
+          "events_display.attack_blocked_shield",
+          MessageType.ATTACK_BLOCKED,
+          attacker.id(),
+          undefined,
+          { name: target.displayName() },
+          undefined,
+          target.id(),
+        );
+      }
+      return "shield";
+    }
+    if (!GameImpl.isRealPlayer(attacker)) {
+      // Tribes keep the classic rules beyond the birth shield above:
+      // they neither declare war nor hold reputation.
+      return "allowed";
+    }
+    if (attacker.isAlliedWith(target)) {
+      // Surprise attack on an ally (nuke/MIRV path; land attacks are
+      // blocked as friendly before reaching here). Allowed, but the
+      // alliance break that follows marks the attacker a traitor and
+      // drops their reputation; the war is active immediately.
+      this._wars.set(this.warKey(attacker, target), {
+        ...this.pairIds(attacker, target),
+        declarerSmallID: attacker.smallID(),
+        declaredAt: this._ticks,
+        activeAt: this._ticks,
+      });
+      this.chainAllyWars(attacker, target, true);
+      return "betrayal";
+    }
+    if (this.treatyState(attacker, target) !== null) {
+      // Attacking a treaty partner breaks the treaty in public: heavy
+      // reputation cost, the treaty ends, war is declared — and the
+      // attack itself is still blocked by the warning window, so a
+      // treaty can never be broken by surprise damage. The victim,
+      // though, holds total just cause from this moment and may
+      // retaliate with no warning at all (recordBetrayal in
+      // breakTreaty); the warning now only restrains the breaker.
+      this.breakTreaty(attacker, target);
+      return "treatyBroken";
+    }
+    const existing = this._wars.get(this.warKey(attacker, target));
+    if (existing !== undefined) {
+      if (this._ticks >= existing.activeAt) return "allowed";
+      if (
+        this.hasBetrayalRetaliation(attacker, target) ||
+        this.isBetrayalExposed(target)
+      ) {
+        // The betrayed side strikes back inside the warning window,
+        // and so may anyone else while the target is exposed for
+        // betrayal: the war goes active immediately, no waiting.
+        // Directional — the betrayer attacking again in the same
+        // window gets no such benefit (their target is not the
+        // exposed one) and stays blocked below.
+        existing.activeAt = this._ticks;
+        this._betrayalRetaliations.delete(
+          `${attacker.smallID()}:${target.smallID()}`,
+        );
+        return "allowed";
+      }
+      if (attacker.type() === PlayerType.Human) {
+        this.displayMessage(
+          "events_display.attack_blocked_warning",
+          MessageType.ATTACK_BLOCKED,
+          attacker.id(),
+          undefined,
+          {
+            name: target.displayName(),
+            seconds: Math.ceil(
+              ((existing.activeAt - this._ticks) * this.config().msPerTick()) /
+                1000,
+            ),
+          },
+          undefined,
+          target.id(),
+        );
+      }
+      return "warning";
+    }
+    if (
+      this.hasBetrayalRetaliation(attacker, target) ||
+      this.isBetrayalExposed(target)
+    ) {
+      // Total just cause (broken alliance/treaty against the
+      // attacker), or the target is exposed for betraying someone
+      // else: no declaration wait at all — the war is active this
+      // tick and the attack lands, at no reputation cost to the
+      // attacker. This is not the ultimatum just cause, which only
+      // shortens the warning to 15s. Allies/treaty partners of the
+      // betrayer never reach here (handled above): attacking them
+      // is their own betrayal, with its own cost and exposure.
+      this._betrayalRetaliations.delete(
+        `${attacker.smallID()}:${target.smallID()}`,
+      );
+      this.registerWarDeclaration(attacker, target, true);
+      return "allowed";
+    }
+    // No war yet: this attempt is the declaration. The attack itself is
+    // blocked; both sides get the warning window to prepare or negotiate.
+    this.registerWarDeclaration(attacker, target);
+    return "declared";
+  }
+
+  /**
+   * Record a declaration and notify both sides (shared by both
+   * paths). `immediate` is total just cause after a betrayal: zero
+   * warning, the war is active on declaration.
+   */
+  private registerWarDeclaration(
+    declarer: Player,
+    target: Player,
+    immediate = false,
+    chain = true,
+  ): void {
+    // A declaration moots any pending ultimatum between the pair.
+    this._ultimatums.delete(this.warKey(declarer, target));
+    // Just cause (refused/expired ultimatum) shortens the warning:
+    // the target was warned already, in writing, with a deadline.
+    let warningTicks = immediate
+      ? 0
+      : this.config().warDeclarationWarningTicks();
+    if (this.hasUltimatumJustCause(declarer, target)) {
+      if (!immediate) {
+        warningTicks = Math.min(
+          warningTicks,
+          this.config().ultimatumReducedWarningTicks(),
+        );
+      }
+      this._ultimatumJustCauses.delete(this.warKey(declarer, target));
+    }
+    this._wars.set(this.warKey(declarer, target), {
+      ...this.pairIds(declarer, target),
+      declarerSmallID: declarer.smallID(),
+      declaredAt: this._ticks,
+      activeAt: this._ticks + warningTicks,
+    });
+    const seconds = Math.round(
+      (warningTicks * this.config().msPerTick()) / 1000,
+    );
+    this.displayMessage(
+      "events_display.war_declared_outgoing",
+      MessageType.WAR_DECLARED,
+      declarer.id(),
+      undefined,
+      { name: target.displayName(), seconds },
+      undefined,
+      target.id(),
+    );
+    this.displayMessage(
+      "events_display.war_declared_incoming",
+      MessageType.WAR_DECLARED,
+      target.id(),
+      undefined,
+      { name: declarer.displayName(), seconds },
+      undefined,
+      declarer.id(),
+    );
+    target.updateRelation(declarer, -50);
+    if (chain) this.chainAllyWars(declarer, target, immediate);
+  }
+
+  /**
+   * Alliance chain (2026-12-29): declaring war on a nation pulls
+   * its BOT allies into the war against the aggressor — only
+   * direct allies of the victim, never allies-of-allies, so the
+   * chain cannot cascade across the map. Human allies are only
+   * notified and decide for themselves; nothing is automatic for
+   * a real player. The chained declarations keep strong
+   * diplomacy: same warning window as the original declaration
+   * (zero only when the original was total just cause / the
+   * aggressor is exposed for betrayal), no reputation cost for
+   * defending an ally, a treaty with the aggressor is honored
+   * (that ally stays out), and a birth-shielded aggressor cannot
+   * be declared on. An ally already at war with, allied to, or
+   * teamed with the aggressor is skipped.
+   */
+  private chainAllyWars(
+    aggressor: Player,
+    victim: Player,
+    immediate: boolean,
+  ): void {
+    if (!this.config().strongDiplomacy()) return;
+    const allies = [...victim.allies()].sort(
+      (a, b) => a.smallID() - b.smallID(),
+    );
+    for (const ally of allies) {
+      if (ally === aggressor || ally === victim || !ally.isAlive()) continue;
+      if (ally.isOnSameTeam(aggressor) || ally.isAlliedWith(aggressor)) {
+        continue;
+      }
+      if (ally.type() === PlayerType.Human) {
+        // Real players decide for themselves: warn, never auto-join.
+        this.displayMessage(
+          "events_display.war_declared_ally",
+          MessageType.WAR_DECLARED,
+          ally.id(),
+          undefined,
+          { name: aggressor.displayName(), ally: victim.displayName() },
+          undefined,
+          aggressor.id(),
+        );
+        continue;
+      }
+      if (ally.type() !== PlayerType.Nation) continue;
+      if (this._wars.has(this.warKey(ally, aggressor))) continue;
+      if (this.treatyState(ally, aggressor) !== null) continue;
+      if (this.isBirthShieldProtected(aggressor)) continue;
+      this.registerWarDeclaration(
+        ally,
+        aggressor,
+        immediate || this.isBetrayalExposed(aggressor),
+        false,
+      );
+      this.displayMessage(
+        "events_display.war_ally_joined",
+        MessageType.WAR_DECLARED,
+        victim.id(),
+        undefined,
+        { name: ally.displayName(), ally: aggressor.displayName() },
+        undefined,
+        ally.id(),
+      );
+    }
+  }
+
+  /** Both sides real, alive, not teammates/allies, rules on. */
+  private diplomacyPairApplies(a: Player, b: Player): boolean {
+    return (
+      this.config().strongDiplomacy() &&
+      a !== b &&
+      GameImpl.isRealPlayer(a) &&
+      GameImpl.isRealPlayer(b) &&
+      a.isAlive() &&
+      b.isAlive() &&
+      !a.isOnSameTeam(b) &&
+      !a.isAlliedWith(b)
+    );
+  }
+
+  declareWar(declarer: Player, target: Player): boolean {
+    if (!this.diplomacyPairApplies(declarer, target)) return false;
+    const existingWar = this._wars.get(this.warKey(declarer, target));
+    if (existingWar !== undefined) {
+      // Declaring inside the warning window normally does nothing —
+      // except for the betrayed side, whose total just cause ends
+      // the wait on the spot (the treaty-break window restrains
+      // only the breaker).
+      if (
+        this._ticks < existingWar.activeAt &&
+        (this.hasBetrayalRetaliation(declarer, target) ||
+          this.isBetrayalExposed(target))
+      ) {
+        existingWar.activeAt = this._ticks;
+        this._betrayalRetaliations.delete(
+          `${declarer.smallID()}:${target.smallID()}`,
+        );
+        return true;
+      }
+      return false;
+    }
+    if (this.isBirthShieldProtected(target)) {
+      if (declarer.type() === PlayerType.Human) {
+        this.displayMessage(
+          "events_display.attack_blocked_shield",
+          MessageType.ATTACK_BLOCKED,
+          declarer.id(),
+          undefined,
+          { name: target.displayName() },
+          undefined,
+          target.id(),
+        );
+      }
+      return false;
+    }
+    if (this.treatyState(declarer, target) !== null) {
+      // Declaring war on a treaty partner is breaking the treaty:
+      // heavy reputation cost, then the normal warning window (for
+      // the breaker; the victim may retaliate immediately).
+      this.breakTreaty(declarer, target);
+      return true;
+    }
+    if (
+      this.hasBetrayalRetaliation(declarer, target) ||
+      this.isBetrayalExposed(target)
+    ) {
+      // Total just cause, or the target is exposed for betrayal:
+      // declaring on the betrayer needs no warning, whoever you are.
+      this._betrayalRetaliations.delete(
+        `${declarer.smallID()}:${target.smallID()}`,
+      );
+      this.registerWarDeclaration(declarer, target, true);
+      return true;
+    }
+    this.registerWarDeclaration(declarer, target);
+    return true;
+  }
+
+  /** Reputation cost of breaking a non-aggression treaty early. */
+  static readonly TREATY_BREAK_REPUTATION_COST = 30;
+
+  /**
+   * Break the pair's treaty: ends it, costs the breaker reputation,
+   * records the betrayal in the victim's memory, and declares war
+   * (warning window included). Caller checks a treaty exists.
+   */
+  private breakTreaty(breaker: Player, victim: Player): void {
+    this._treaties.delete(this.warKey(breaker, victim));
+    this._treatyProposals.delete(this.warKey(breaker, victim));
+    breaker.addReputationPenalty(GameImpl.TREATY_BREAK_REPUTATION_COST);
+    this.recordBetrayal(victim, breaker);
+    victim.updateRelation(breaker, -50);
+    this.displayMessage(
+      "events_display.treaty_broken_outgoing",
+      MessageType.TREATY,
+      breaker.id(),
+      undefined,
+      {
+        name: victim.displayName(),
+        cost: GameImpl.TREATY_BREAK_REPUTATION_COST,
+      },
+      undefined,
+      victim.id(),
+    );
+    this.displayMessage(
+      "events_display.treaty_broken_incoming",
+      MessageType.TREATY,
+      victim.id(),
+      undefined,
+      { name: breaker.displayName() },
+      undefined,
+      breaker.id(),
+    );
+    this.registerWarDeclaration(breaker, victim);
+  }
+
+  private recordBetrayal(victim: Player, betrayer: Player): void {
+    const key = `${victim.smallID()}:${betrayer.smallID()}`;
+    this._betrayalsAgainst.set(key, (this._betrayalsAgainst.get(key) ?? 0) + 1);
+    // Total just cause: the victim may retaliate with no warning.
+    this._betrayalRetaliations.set(key, this._ticks);
+    // And the shield falls for everyone: the betrayer is exposed
+    // to immediate, cost-free war from any real player for the
+    // exposure window. A fresh betrayal refreshes it.
+    this._betrayalExposure.set(
+      betrayer.smallID(),
+      this._ticks + this.config().betrayalExposureTicks(),
+    );
+  }
+
+  betrayalExposedUntil(player: Player): Tick {
+    if (!this.config().strongDiplomacy()) return 0;
+    const until = this._betrayalExposure.get(player.smallID()) ?? 0;
+    return this._ticks < until ? until : 0;
+  }
+
+  isBetrayalExposed(player: Player): boolean {
+    return this.betrayalExposedUntil(player) > 0;
+  }
+
+  betrayalsAgainst(victim: Player, betrayer: Player): number {
+    return (
+      this._betrayalsAgainst.get(`${victim.smallID()}:${betrayer.smallID()}`) ??
+      0
+    );
+  }
+
+  hasBetrayalRetaliation(victim: Player, betrayer: Player): boolean {
+    return this._betrayalRetaliations.has(
+      `${victim.smallID()}:${betrayer.smallID()}`,
+    );
+  }
+
+  /** Reconciliation (peace / treaty / alliance) ends just cause both ways. */
+  private clearBetrayalRetaliations(a: Player, b: Player): void {
+    this._betrayalRetaliations.delete(`${a.smallID()}:${b.smallID()}`);
+    this._betrayalRetaliations.delete(`${b.smallID()}:${a.smallID()}`);
+  }
+
+  peaceProposal(a: Player, b: Player): PeaceProposalState | null {
+    const proposal = this._peaceProposals.get(this.warKey(a, b));
+    if (proposal === undefined) return null;
+    if (this._ticks >= proposal.expiresAt) return null;
+    return {
+      proposerSmallID: proposal.proposerSmallID,
+      proposedAt: proposal.proposedAt,
+      expiresAt: proposal.expiresAt,
+    };
+  }
+
+  warsOf(player: Player): { other: Player; war: WarState }[] {
+    const out: { other: Player; war: WarState }[] = [];
+    const me = player.smallID();
+    for (const war of this._wars.values()) {
+      if (war.a !== me && war.b !== me) continue;
+      const other = this.playerBySmallID(
+        war.a === me ? war.b : war.a,
+      ) as Player;
+      out.push({
+        other,
+        war: {
+          declarerSmallID: war.declarerSmallID,
+          declaredAt: war.declaredAt,
+          activeAt: war.activeAt,
+          active: this._ticks >= war.activeAt,
+        },
+      });
+    }
+    // Deterministic order regardless of map insertion history.
+    out.sort((x, y) => x.other.smallID() - y.other.smallID());
+    return out;
+  }
+
+  incomingPeaceProposals(
+    player: Player,
+  ): { proposer: Player; proposal: PeaceProposalState }[] {
+    const out: { proposer: Player; proposal: PeaceProposalState }[] = [];
+    const me = player.smallID();
+    for (const proposal of this._peaceProposals.values()) {
+      if (proposal.proposerSmallID === me) continue;
+      if (this._ticks >= proposal.expiresAt) continue;
+      if (proposal.a !== me && proposal.b !== me) continue;
+      out.push({
+        proposer: this.playerBySmallID(proposal.proposerSmallID) as Player,
+        proposal: {
+          proposerSmallID: proposal.proposerSmallID,
+          proposedAt: proposal.proposedAt,
+          expiresAt: proposal.expiresAt,
+        },
+      });
+    }
+    out.sort((x, y) => x.proposer.smallID() - y.proposer.smallID());
+    return out;
+  }
+
+  proposePeace(proposer: Player, recipient: Player): boolean {
+    if (!this.diplomacyPairApplies(proposer, recipient)) return false;
+    if (!this._wars.has(this.warKey(proposer, recipient))) return false;
+    const pending = this.peaceProposal(proposer, recipient);
+    if (pending !== null) {
+      // The other side already offered: proposing back accepts it, the
+      // same mutual-offer rule alliance requests use.
+      if (pending.proposerSmallID === recipient.smallID()) {
+        return this.acceptPeace(proposer, recipient);
+      }
+      return false;
+    }
+    this._peaceProposals.set(this.warKey(proposer, recipient), {
+      ...this.pairIds(proposer, recipient),
+      proposerSmallID: proposer.smallID(),
+      proposedAt: this._ticks,
+      expiresAt: this._ticks + this.config().peaceProposalDurationTicks(),
+    });
+    this.displayMessage(
+      "events_display.peace_proposed_outgoing",
+      MessageType.PEACE,
+      proposer.id(),
+      undefined,
+      { name: recipient.displayName() },
+      undefined,
+      recipient.id(),
+    );
+    this.displayMessage(
+      "events_display.peace_proposed_incoming",
+      MessageType.PEACE,
+      recipient.id(),
+      undefined,
+      { name: proposer.displayName() },
+      undefined,
+      proposer.id(),
+    );
+    return true;
+  }
+
+  acceptPeace(accepter: Player, proposer: Player): boolean {
+    const pending = this.peaceProposal(accepter, proposer);
+    if (pending === null || pending.proposerSmallID !== proposer.smallID()) {
+      return false;
+    }
+    const war = this._wars.get(this.warKey(accepter, proposer));
+    if (war === undefined) return false;
+    const warWasActive = this._ticks >= war.activeAt;
+    this._wars.delete(this.warKey(accepter, proposer));
+    if (warWasActive) {
+      // General XP: ending an active war by agreement (fatia 4). Peace
+      // inside the warning window earns nothing, so declare/peace
+      // cycling cannot farm it.
+      accepter.awardGeneralXp(GENERAL_XP_AWARDS.peaceMade, "diplomacy");
+      proposer.awardGeneralXp(GENERAL_XP_AWARDS.peaceMade, "diplomacy");
+    }
+    this._peaceProposals.delete(this.warKey(accepter, proposer));
+    // Attacks already marching between the pair stand down, and the
+    // temporary embargoes the fighting created are lifted (manual ones
+    // stay), mirroring what forming an alliance does.
+    for (const [from, to] of [
+      [accepter, proposer],
+      [proposer, accepter],
+    ] as const) {
+      for (const attack of from.outgoingAttacks()) {
+        if (attack.target() === to && !attack.retreating()) {
+          attack.orderRetreat();
+        }
+      }
+      if (from.hasEmbargoAgainst(to)) from.endTemporaryEmbargo(to);
+    }
+    // Peace also lifts diplomatic embargoes between the pair, and
+    // ends any betrayal just cause: the slate is settled in writing.
+    this.clearBetrayalRetaliations(accepter, proposer);
+    this.liftDiplomaticEmbargoesBetween(accepter, proposer);
+    accepter.updateRelation(proposer, 30);
+    proposer.updateRelation(accepter, 30);
+    this.displayMessage(
+      "events_display.peace_accepted_outgoing",
+      MessageType.PEACE,
+      accepter.id(),
+      undefined,
+      { name: proposer.displayName() },
+      undefined,
+      proposer.id(),
+    );
+    this.displayMessage(
+      "events_display.peace_accepted_incoming",
+      MessageType.PEACE,
+      proposer.id(),
+      undefined,
+      { name: accepter.displayName() },
+      undefined,
+      accepter.id(),
+    );
+    return true;
+  }
+
+  rejectPeace(rejecter: Player, proposer: Player): boolean {
+    const pending = this.peaceProposal(rejecter, proposer);
+    if (pending === null || pending.proposerSmallID !== proposer.smallID()) {
+      return false;
+    }
+    this._peaceProposals.delete(this.warKey(rejecter, proposer));
+    rejecter.updateRelation(proposer, -10);
+    this.displayMessage(
+      "events_display.peace_rejected_outgoing",
+      MessageType.PEACE,
+      rejecter.id(),
+      undefined,
+      { name: proposer.displayName() },
+      undefined,
+      proposer.id(),
+    );
+    this.displayMessage(
+      "events_display.peace_rejected_incoming",
+      MessageType.PEACE,
+      proposer.id(),
+      undefined,
+      { name: rejecter.displayName() },
+      undefined,
+      rejecter.id(),
+    );
+    return true;
+  }
+
+  // --- Non-aggression treaties (fatia 3) ---
+
+  treatyState(a: Player, b: Player): TreatyState | null {
+    const treaty = this._treaties.get(this.warKey(a, b));
+    if (treaty === undefined) return null;
+    if (this._ticks >= treaty.expiresAt) return null;
+    return { startedAt: treaty.startedAt, expiresAt: treaty.expiresAt };
+  }
+
+  treatiesOf(player: Player): { other: Player; treaty: TreatyState }[] {
+    const out: { other: Player; treaty: TreatyState }[] = [];
+    const me = player.smallID();
+    for (const treaty of this._treaties.values()) {
+      if (this._ticks >= treaty.expiresAt) continue;
+      if (treaty.a !== me && treaty.b !== me) continue;
+      const other = this.playerBySmallID(
+        treaty.a === me ? treaty.b : treaty.a,
+      ) as Player;
+      out.push({
+        other,
+        treaty: { startedAt: treaty.startedAt, expiresAt: treaty.expiresAt },
+      });
+    }
+    out.sort((x, y) => x.other.smallID() - y.other.smallID());
+    return out;
+  }
+
+  treatyProposal(a: Player, b: Player): TreatyProposalState | null {
+    const proposal = this._treatyProposals.get(this.warKey(a, b));
+    if (proposal === undefined) return null;
+    if (this._ticks >= proposal.expiresAt) return null;
+    return {
+      proposerSmallID: proposal.proposerSmallID,
+      proposedAt: proposal.proposedAt,
+      expiresAt: proposal.expiresAt,
+    };
+  }
+
+  incomingTreatyProposals(
+    player: Player,
+  ): { proposer: Player; proposal: TreatyProposalState }[] {
+    const out: { proposer: Player; proposal: TreatyProposalState }[] = [];
+    const me = player.smallID();
+    for (const proposal of this._treatyProposals.values()) {
+      if (proposal.proposerSmallID === me) continue;
+      if (this._ticks >= proposal.expiresAt) continue;
+      if (proposal.a !== me && proposal.b !== me) continue;
+      out.push({
+        proposer: this.playerBySmallID(proposal.proposerSmallID) as Player,
+        proposal: {
+          proposerSmallID: proposal.proposerSmallID,
+          proposedAt: proposal.proposedAt,
+          expiresAt: proposal.expiresAt,
+        },
+      });
+    }
+    out.sort((x, y) => x.proposer.smallID() - y.proposer.smallID());
+    return out;
+  }
+
+  treatyProposalsOf(
+    player: Player,
+  ): { other: Player; proposal: TreatyProposalState }[] {
+    const out: { other: Player; proposal: TreatyProposalState }[] = [];
+    const me = player.smallID();
+    for (const proposal of this._treatyProposals.values()) {
+      if (this._ticks >= proposal.expiresAt) continue;
+      if (proposal.a !== me && proposal.b !== me) continue;
+      out.push({
+        other: this.playerBySmallID(
+          proposal.a === me ? proposal.b : proposal.a,
+        ) as Player,
+        proposal: {
+          proposerSmallID: proposal.proposerSmallID,
+          proposedAt: proposal.proposedAt,
+          expiresAt: proposal.expiresAt,
+        },
+      });
+    }
+    out.sort((x, y) => x.other.smallID() - y.other.smallID());
+    return out;
+  }
+
+  proposeTreaty(proposer: Player, recipient: Player): boolean {
+    if (!this.diplomacyPairApplies(proposer, recipient)) return false;
+    // No treaty on top of a war: make peace first.
+    if (this._wars.has(this.warKey(proposer, recipient))) return false;
+    const pending = this.treatyProposal(proposer, recipient);
+    if (pending !== null) {
+      // Mutual offer = acceptance, like peace and alliance requests.
+      if (pending.proposerSmallID === recipient.smallID()) {
+        return this.acceptTreaty(proposer, recipient);
+      }
+      return false;
+    }
+    const existing = this.treatyState(proposer, recipient);
+    if (existing !== null) {
+      // Renewal only near expiry (last minute), so a fresh treaty is
+      // not spammed with redundant offers.
+      const renewWindow = Math.round(60_000 / this.config().msPerTick());
+      if (existing.expiresAt - this._ticks > renewWindow) return false;
+    }
+    this._treatyProposals.set(this.warKey(proposer, recipient), {
+      ...this.pairIds(proposer, recipient),
+      proposerSmallID: proposer.smallID(),
+      proposedAt: this._ticks,
+      expiresAt: this._ticks + this.config().treatyProposalDurationTicks(),
+    });
+    const minutes = Math.round(
+      (this.config().nonAggressionTreatyDurationTicks() *
+        this.config().msPerTick()) /
+        60_000,
+    );
+    this.displayMessage(
+      "events_display.treaty_proposed_outgoing",
+      MessageType.TREATY,
+      proposer.id(),
+      undefined,
+      { name: recipient.displayName(), minutes },
+      undefined,
+      recipient.id(),
+    );
+    this.displayMessage(
+      "events_display.treaty_proposed_incoming",
+      MessageType.TREATY,
+      recipient.id(),
+      undefined,
+      { name: proposer.displayName(), minutes },
+      undefined,
+      proposer.id(),
+    );
+    return true;
+  }
+
+  acceptTreaty(accepter: Player, proposer: Player): boolean {
+    const pending = this.treatyProposal(accepter, proposer);
+    if (pending === null || pending.proposerSmallID !== proposer.smallID()) {
+      return false;
+    }
+    if (!this.diplomacyPairApplies(accepter, proposer)) return false;
+    if (this._wars.has(this.warKey(accepter, proposer))) return false;
+    this._treatyProposals.delete(this.warKey(accepter, proposer));
+    // firm_word talent: treaties a side signs last longer (fatia 4).
+    const bonusSeconds =
+      accepter.generalEffects().treatyDurationBonusSeconds +
+      proposer.generalEffects().treatyDurationBonusSeconds;
+    const duration =
+      this.config().nonAggressionTreatyDurationTicks() +
+      Math.round((bonusSeconds * 1000) / this.config().msPerTick());
+    this._treaties.set(this.warKey(accepter, proposer), {
+      ...this.pairIds(accepter, proposer),
+      startedAt: this._ticks,
+      expiresAt: this._ticks + duration,
+    });
+    // Signing a treaty lifts diplomatic embargoes between the pair:
+    // non-aggression with trade cut off would be a contradiction.
+    // It also ends betrayal just cause between the pair.
+    this.clearBetrayalRetaliations(accepter, proposer);
+    this.liftDiplomaticEmbargoesBetween(accepter, proposer);
+    accepter.updateRelation(proposer, 20);
+    proposer.updateRelation(accepter, 20);
+    const minutes = Math.round((duration * this.config().msPerTick()) / 60_000);
+    this.displayMessage(
+      "events_display.treaty_accepted_outgoing",
+      MessageType.TREATY,
+      accepter.id(),
+      undefined,
+      { name: proposer.displayName(), minutes },
+      undefined,
+      proposer.id(),
+    );
+    this.displayMessage(
+      "events_display.treaty_accepted_incoming",
+      MessageType.TREATY,
+      proposer.id(),
+      undefined,
+      { name: accepter.displayName(), minutes },
+      undefined,
+      accepter.id(),
+    );
+    return true;
+  }
+
+  rejectTreaty(rejecter: Player, proposer: Player): boolean {
+    const pending = this.treatyProposal(rejecter, proposer);
+    if (pending === null || pending.proposerSmallID !== proposer.smallID()) {
+      return false;
+    }
+    this._treatyProposals.delete(this.warKey(rejecter, proposer));
+    rejecter.updateRelation(proposer, -5);
+    this.displayMessage(
+      "events_display.treaty_rejected_outgoing",
+      MessageType.TREATY,
+      rejecter.id(),
+      undefined,
+      { name: proposer.displayName() },
+      undefined,
+      proposer.id(),
+    );
+    this.displayMessage(
+      "events_display.treaty_rejected_incoming",
+      MessageType.TREATY,
+      proposer.id(),
+      undefined,
+      { name: rejecter.displayName() },
+      undefined,
+      rejecter.id(),
+    );
+    return true;
+  }
+
+  // --- Ultimatums & diplomatic embargoes (fechamento) ---
+
+  /**
+   * Indemnity demanded from `target`: 10% of their gold, rounded
+   * down to the nearest 1,000, clamped to [25,000, 500,000] — a
+   * poor target owes what little they have (0 when broke, which
+   * makes issuing impossible), a rich one cannot be extorted dry.
+   */
+  ultimatumDemandGold(target: Player): bigint {
+    const gold = target.gold();
+    if (gold < 1_000n) return 0n;
+    let demand = (gold / 10n / 1_000n) * 1_000n;
+    if (demand < 25_000n)
+      demand = gold < 25_000n ? (gold / 1_000n) * 1_000n : 25_000n;
+    if (demand > 500_000n) demand = 500_000n;
+    return demand;
+  }
+
+  issueUltimatum(issuer: Player, target: Player): boolean {
+    if (!this.diplomacyPairApplies(issuer, target)) return false;
+    // No ultimatum on top of a war (already fighting), a treaty
+    // (extorting a treaty partner would break its spirit; declare
+    // and pay the treaty price instead), or the birth shield.
+    if (this._wars.has(this.warKey(issuer, target))) return false;
+    if (this.treatyState(issuer, target) !== null) return false;
+    if (this.isBirthShieldProtected(target)) return false;
+    if (this.ultimatumState(issuer, target) !== null) return false;
+    const cooldownKey = `${issuer.smallID()}:${target.smallID()}`;
+    if (this._ticks < (this._ultimatumCooldowns.get(cooldownKey) ?? 0)) {
+      return false;
+    }
+    const demandGold = this.ultimatumDemandGold(target);
+    if (demandGold <= 0n) return false;
+    this._ultimatumCooldowns.set(
+      cooldownKey,
+      this._ticks + this.config().ultimatumCooldownTicks(),
+    );
+    const expiresAt = this._ticks + this.config().ultimatumDurationTicks();
+    this._ultimatums.set(this.warKey(issuer, target), {
+      ...this.pairIds(issuer, target),
+      issuerSmallID: issuer.smallID(),
+      demandGold,
+      issuedAt: this._ticks,
+      expiresAt,
+    });
+    // Being threatened is resented even before the answer.
+    target.updateRelation(issuer, -10);
+    const seconds = Math.round(
+      (this.config().ultimatumDurationTicks() * this.config().msPerTick()) /
+        1000,
+    );
+    const gold = renderNumber(demandGold);
+    this.displayMessage(
+      "events_display.ultimatum_issued_outgoing",
+      MessageType.ULTIMATUM,
+      issuer.id(),
+      undefined,
+      { name: target.displayName(), gold, seconds },
+      undefined,
+      target.id(),
+    );
+    this.displayMessage(
+      "events_display.ultimatum_issued_incoming",
+      MessageType.ULTIMATUM,
+      target.id(),
+      undefined,
+      { name: issuer.displayName(), gold, seconds },
+      undefined,
+      issuer.id(),
+    );
+    return true;
+  }
+
+  acceptUltimatum(payer: Player, issuer: Player): boolean {
+    const pending = this.ultimatumState(payer, issuer);
+    if (pending === null || pending.issuerSmallID !== issuer.smallID()) {
+      return false;
+    }
+    if (payer.gold() < pending.demandGold) return false;
+    this._ultimatums.delete(this.warKey(payer, issuer));
+    const paid = payer.removeGold(pending.demandGold);
+    issuer.addGold(paid);
+    // War avoided in writing: a non-aggression treaty starts (same
+    // duration/bonus as a negotiated one) and embargoes lift.
+    const bonusSeconds =
+      payer.generalEffects().treatyDurationBonusSeconds +
+      issuer.generalEffects().treatyDurationBonusSeconds;
+    const duration =
+      this.config().nonAggressionTreatyDurationTicks() +
+      Math.round((bonusSeconds * 1000) / this.config().msPerTick());
+    this._treaties.set(this.warKey(payer, issuer), {
+      ...this.pairIds(payer, issuer),
+      startedAt: this._ticks,
+      expiresAt: this._ticks + duration,
+    });
+    this.liftDiplomaticEmbargoesBetween(payer, issuer);
+    payer.updateRelation(issuer, 20);
+    issuer.updateRelation(payer, 20);
+    payer.awardGeneralXp(GENERAL_XP_AWARDS.ultimatumSettled, "diplomacy");
+    issuer.awardGeneralXp(GENERAL_XP_AWARDS.ultimatumSettled, "diplomacy");
+    const gold = renderNumber(paid);
+    const minutes = Math.round((duration * this.config().msPerTick()) / 60_000);
+    this.displayMessage(
+      "events_display.ultimatum_accepted_outgoing",
+      MessageType.ULTIMATUM,
+      payer.id(),
+      undefined,
+      { name: issuer.displayName(), gold, minutes },
+      undefined,
+      issuer.id(),
+    );
+    this.displayMessage(
+      "events_display.ultimatum_accepted_incoming",
+      MessageType.ULTIMATUM,
+      issuer.id(),
+      paid,
+      { name: payer.displayName(), gold, minutes },
+      undefined,
+      payer.id(),
+    );
+    return true;
+  }
+
+  rejectUltimatum(refuser: Player, issuer: Player): boolean {
+    const pending = this.ultimatumState(refuser, issuer);
+    if (pending === null || pending.issuerSmallID !== issuer.smallID()) {
+      return false;
+    }
+    this._ultimatums.delete(this.warKey(refuser, issuer));
+    this.applyUltimatumRefusal(issuer, refuser, false);
+    return true;
+  }
+
+  /**
+   * Refusal/expiry: relations fall both ways and the issuer holds
+   * just cause for 3 min (declaring then warns 15s, not 60s). No
+   * reputation cost for the refuser — see UltimatumState.
+   */
+  private applyUltimatumRefusal(
+    issuer: Player,
+    target: Player,
+    expired: boolean,
+  ): void {
+    issuer.updateRelation(target, -20);
+    target.updateRelation(issuer, -20);
+    this._ultimatumJustCauses.set(this.warKey(issuer, target), {
+      ...this.pairIds(issuer, target),
+      issuerSmallID: issuer.smallID(),
+      expiresAt: this._ticks + this.config().ultimatumJustCauseTicks(),
+    });
+    const minutes = Math.round(
+      (this.config().ultimatumJustCauseTicks() * this.config().msPerTick()) /
+        60_000,
+    );
+    this.displayMessage(
+      expired
+        ? "events_display.ultimatum_expired_outgoing"
+        : "events_display.ultimatum_rejected_outgoing",
+      MessageType.ULTIMATUM,
+      issuer.id(),
+      undefined,
+      { name: target.displayName(), minutes },
+      undefined,
+      target.id(),
+    );
+    this.displayMessage(
+      expired
+        ? "events_display.ultimatum_expired_incoming"
+        : "events_display.ultimatum_rejected_incoming",
+      MessageType.ULTIMATUM,
+      target.id(),
+      undefined,
+      { name: issuer.displayName(), minutes },
+      undefined,
+      issuer.id(),
+    );
+  }
+
+  ultimatumState(a: Player, b: Player): UltimatumState | null {
+    const ultimatum = this._ultimatums.get(this.warKey(a, b));
+    if (ultimatum === undefined) return null;
+    if (this._ticks >= ultimatum.expiresAt) return null;
+    return {
+      issuerSmallID: ultimatum.issuerSmallID,
+      demandGold: ultimatum.demandGold,
+      issuedAt: ultimatum.issuedAt,
+      expiresAt: ultimatum.expiresAt,
+    };
+  }
+
+  ultimatumsOf(player: Player): { other: Player; ultimatum: UltimatumState }[] {
+    const out: { other: Player; ultimatum: UltimatumState }[] = [];
+    const me = player.smallID();
+    for (const ultimatum of this._ultimatums.values()) {
+      if (this._ticks >= ultimatum.expiresAt) continue;
+      if (ultimatum.a !== me && ultimatum.b !== me) continue;
+      out.push({
+        other: this.playerBySmallID(
+          ultimatum.a === me ? ultimatum.b : ultimatum.a,
+        ) as Player,
+        ultimatum: {
+          issuerSmallID: ultimatum.issuerSmallID,
+          demandGold: ultimatum.demandGold,
+          issuedAt: ultimatum.issuedAt,
+          expiresAt: ultimatum.expiresAt,
+        },
+      });
+    }
+    out.sort((x, y) => x.other.smallID() - y.other.smallID());
+    return out;
+  }
+
+  incomingUltimatums(
+    player: Player,
+  ): { issuer: Player; ultimatum: UltimatumState }[] {
+    return this.ultimatumsOf(player)
+      .filter(({ ultimatum }) => ultimatum.issuerSmallID !== player.smallID())
+      .map(({ other, ultimatum }) => ({ issuer: other, ultimatum }));
+  }
+
+  hasUltimatumJustCause(issuer: Player, target: Player): boolean {
+    const cause = this._ultimatumJustCauses.get(this.warKey(issuer, target));
+    return (
+      cause !== undefined &&
+      cause.issuerSmallID === issuer.smallID() &&
+      this._ticks < cause.expiresAt
+    );
+  }
+
+  /** Expired ultimatums count as refusals (just cause included). */
+  private pruneExpiredUltimatums(): void {
+    if (this._ultimatums.size === 0) return;
+    for (const [key, ultimatum] of this._ultimatums) {
+      if (this._ticks < ultimatum.expiresAt) continue;
+      this._ultimatums.delete(key);
+      const issuer = this.playerBySmallID(ultimatum.issuerSmallID) as Player;
+      const target = this.playerBySmallID(
+        ultimatum.a === ultimatum.issuerSmallID ? ultimatum.b : ultimatum.a,
+      ) as Player;
+      this.applyUltimatumRefusal(issuer, target, true);
+    }
+  }
+
+  setDiplomaticEmbargo(issuer: Player, target: Player, on: boolean): boolean {
+    if (!this.diplomacyPairApplies(issuer, target)) return false;
+    if (this.hasDiplomaticEmbargo(issuer, target) === on) return false;
+    const key = `${issuer.smallID()}:${target.smallID()}`;
+    if (this._ticks < (this._embargoToggleCooldowns.get(key) ?? 0)) {
+      return false;
+    }
+    this._embargoToggleCooldowns.set(
+      key,
+      this._ticks + this.config().embargoToggleCooldownTicks(),
+    );
+    if (on) {
+      this._diplomaticEmbargoes.set(key, this._ticks);
+      // The classic manual embargo does the trade cut: canTrade()
+      // turns false both ways and sailing trade ships between the
+      // pair are deleted by TradeShipExecution on its next tick.
+      issuer.addEmbargo(target, false);
+      target.updateRelation(issuer, -20);
+      issuer.updateRelation(target, -10);
+      this.displayMessage(
+        "events_display.embargo_started_outgoing",
+        MessageType.EMBARGO,
+        issuer.id(),
+        undefined,
+        { name: target.displayName() },
+        undefined,
+        target.id(),
+      );
+      this.displayMessage(
+        "events_display.embargo_started_incoming",
+        MessageType.EMBARGO,
+        target.id(),
+        undefined,
+        { name: issuer.displayName() },
+        undefined,
+        issuer.id(),
+      );
+    } else {
+      this.liftDiplomaticEmbargo(issuer, target, true);
+    }
+    return true;
+  }
+
+  hasDiplomaticEmbargo(issuer: Player, target: Player): boolean {
+    return this._diplomaticEmbargoes.has(
+      `${issuer.smallID()}:${target.smallID()}`,
+    );
+  }
+
+  diplomaticEmbargoesOf(player: Player): Player[] {
+    const out: Player[] = [];
+    const prefix = `${player.smallID()}:`;
+    for (const key of this._diplomaticEmbargoes.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      out.push(
+        this.playerBySmallID(Number(key.slice(prefix.length))) as Player,
+      );
+    }
+    out.sort((x, y) => x.smallID() - y.smallID());
+    return out;
+  }
+
+  /**
+   * Lift one diplomatic embargo (no toggle cooldown: peace, treaty
+   * and alliance lifts must not be blocked by anti-spam). Relations
+   * partly recover; messages only for a deliberate manual lift.
+   */
+  private liftDiplomaticEmbargo(
+    issuer: Player,
+    target: Player,
+    notify: boolean,
+  ): void {
+    const key = `${issuer.smallID()}:${target.smallID()}`;
+    if (!this._diplomaticEmbargoes.delete(key)) return;
+    issuer.stopEmbargo(target);
+    target.updateRelation(issuer, 10);
+    issuer.updateRelation(target, 10);
+    if (!notify) return;
+    this.displayMessage(
+      "events_display.embargo_lifted_outgoing",
+      MessageType.EMBARGO,
+      issuer.id(),
+      undefined,
+      { name: target.displayName() },
+      undefined,
+      target.id(),
+    );
+    this.displayMessage(
+      "events_display.embargo_lifted_incoming",
+      MessageType.EMBARGO,
+      target.id(),
+      undefined,
+      { name: issuer.displayName() },
+      undefined,
+      issuer.id(),
+    );
+  }
+
+  private liftDiplomaticEmbargoesBetween(a: Player, b: Player): void {
+    this.liftDiplomaticEmbargo(a, b, false);
+    this.liftDiplomaticEmbargo(b, a, false);
+  }
+
+  /**
+   * Drop expired treaty offers and treaties. Expiry is clean: no
+   * reputation cost, no war — the pair is simply free again. Humans
+   * are notified; nations read the state directly.
+   */
+  private pruneExpiredTreaties(): void {
+    for (const [key, proposal] of this._treatyProposals) {
+      if (this._ticks < proposal.expiresAt) continue;
+      this._treatyProposals.delete(key);
+      const proposer = this.playerBySmallID(proposal.proposerSmallID) as Player;
+      const other = this.playerBySmallID(
+        proposal.a === proposal.proposerSmallID ? proposal.b : proposal.a,
+      ) as Player;
+      if (proposer.type() === PlayerType.Human) {
+        this.displayMessage(
+          "events_display.treaty_proposal_expired",
+          MessageType.TREATY,
+          proposer.id(),
+          undefined,
+          { name: other.displayName() },
+          undefined,
+          other.id(),
+        );
+      }
+    }
+    for (const [key, treaty] of this._treaties) {
+      if (this._ticks < treaty.expiresAt) continue;
+      this._treaties.delete(key);
+      const a = this.playerBySmallID(treaty.a) as Player;
+      const b = this.playerBySmallID(treaty.b) as Player;
+      // General XP: a treaty kept to its natural expiry (fatia 4).
+      a.awardGeneralXp(GENERAL_XP_AWARDS.treatyKept, "diplomacy");
+      b.awardGeneralXp(GENERAL_XP_AWARDS.treatyKept, "diplomacy");
+      for (const [me, other] of [
+        [a, b],
+        [b, a],
+      ] as const) {
+        if (me.type() === PlayerType.Human) {
+          this.displayMessage(
+            "events_display.treaty_expired",
+            MessageType.TREATY,
+            me.id(),
+            undefined,
+            { name: other.displayName() },
+            undefined,
+            other.id(),
+          );
+        }
+      }
+    }
+  }
+
+  /** Drop expired peace offers; the proposer hears it went unanswered. */
+  private pruneExpiredPeaceProposals(): void {
+    if (this._peaceProposals.size === 0) return;
+    for (const [key, proposal] of this._peaceProposals) {
+      if (this._ticks < proposal.expiresAt) continue;
+      this._peaceProposals.delete(key);
+      const proposer = this.playerBySmallID(proposal.proposerSmallID) as Player;
+      const other = this.playerBySmallID(
+        proposal.a === proposal.proposerSmallID ? proposal.b : proposal.a,
+      ) as Player;
+      if (proposer.type() === PlayerType.Human) {
+        this.displayMessage(
+          "events_display.peace_expired",
+          MessageType.PEACE,
+          proposer.id(),
+          undefined,
+          { name: other.displayName() },
+          undefined,
+          other.id(),
+        );
+      }
+    }
   }
 
   private ticksSinceStart(): number {
@@ -1831,6 +3242,94 @@ export class GameImpl implements Game {
       shipStaggers: { ...this.shipStaggers },
       nationMirvTargets: [...this._nationMirvTargets],
       mirvsLaunched: this._mirvsLaunched,
+      wars: [...this._wars.values()].map((war) => {
+        return {
+          a: war.a,
+          b: war.b,
+          declarerSmallID: war.declarerSmallID,
+          declaredAt: war.declaredAt,
+          activeAt: war.activeAt,
+        };
+      }),
+      peaceProposals: [...this._peaceProposals.values()].map((proposal) => {
+        return {
+          a: proposal.a,
+          b: proposal.b,
+          proposerSmallID: proposal.proposerSmallID,
+          proposedAt: proposal.proposedAt,
+          expiresAt: proposal.expiresAt,
+        };
+      }),
+      treaties: [...this._treaties.values()].map((treaty) => {
+        return {
+          a: treaty.a,
+          b: treaty.b,
+          startedAt: treaty.startedAt,
+          expiresAt: treaty.expiresAt,
+        };
+      }),
+      treatyProposals: [...this._treatyProposals.values()].map((proposal) => {
+        return {
+          a: proposal.a,
+          b: proposal.b,
+          proposerSmallID: proposal.proposerSmallID,
+          proposedAt: proposal.proposedAt,
+          expiresAt: proposal.expiresAt,
+        };
+      }),
+      betrayalsAgainst: [...this._betrayalsAgainst.entries()].map(
+        ([key, count]) => {
+          const [victim, betrayer] = key.split(":").map(Number);
+          return { victim, betrayer, count };
+        },
+      ),
+      betrayalRetaliations: [...this._betrayalRetaliations.entries()].map(
+        ([key, grantedAt]) => {
+          const [victim, betrayer] = key.split(":").map(Number);
+          return { victim, betrayer, grantedAt };
+        },
+      ),
+      betrayalExposure: [...this._betrayalExposure.entries()].map(
+        ([betrayer, expiresAt]) => ({ betrayer, expiresAt }),
+      ),
+      ultimatums: [...this._ultimatums.values()].map((ultimatum) => {
+        return {
+          a: ultimatum.a,
+          b: ultimatum.b,
+          issuerSmallID: ultimatum.issuerSmallID,
+          demandGold: Number(ultimatum.demandGold),
+          issuedAt: ultimatum.issuedAt,
+          expiresAt: ultimatum.expiresAt,
+        };
+      }),
+      ultimatumCooldowns: [...this._ultimatumCooldowns.entries()].map(
+        ([key, readyAt]) => {
+          const [issuer, target] = key.split(":").map(Number);
+          return { issuer, target, readyAt };
+        },
+      ),
+      ultimatumJustCauses: [...this._ultimatumJustCauses.values()].map(
+        (cause) => {
+          return {
+            a: cause.a,
+            b: cause.b,
+            issuerSmallID: cause.issuerSmallID,
+            expiresAt: cause.expiresAt,
+          };
+        },
+      ),
+      diplomaticEmbargoes: [...this._diplomaticEmbargoes.entries()].map(
+        ([key, startedAt]) => {
+          const [issuer, target] = key.split(":").map(Number);
+          return { issuer, target, startedAt };
+        },
+      ),
+      embargoToggleCooldowns: [...this._embargoToggleCooldowns.entries()].map(
+        ([key, readyAt]) => {
+          const [issuer, target] = key.split(":").map(Number);
+          return { issuer, target, readyAt };
+        },
+      ),
       rail: w.versioned(
         RailNetworkSnapshot,
         (this._railNetwork as RailNetworkImpl).snapshot(w),
@@ -1914,6 +3413,104 @@ export class GameImpl implements Game {
     this.shipStaggers = { ...s.shipStaggers };
     this._nationMirvTargets = new Map(s.nationMirvTargets);
     this._mirvsLaunched = s.mirvsLaunched;
+    this._wars = new Map(
+      s.wars.map((war) => [
+        `${Math.min(war.a, war.b)}:${Math.max(war.a, war.b)}`,
+        {
+          a: Math.min(war.a, war.b),
+          b: Math.max(war.a, war.b),
+          declarerSmallID: war.declarerSmallID,
+          declaredAt: war.declaredAt,
+          activeAt: war.activeAt,
+        },
+      ]),
+    );
+    this._peaceProposals = new Map(
+      s.peaceProposals.map((proposal) => [
+        `${Math.min(proposal.a, proposal.b)}:${Math.max(proposal.a, proposal.b)}`,
+        {
+          a: Math.min(proposal.a, proposal.b),
+          b: Math.max(proposal.a, proposal.b),
+          proposerSmallID: proposal.proposerSmallID,
+          proposedAt: proposal.proposedAt,
+          expiresAt: proposal.expiresAt,
+        },
+      ]),
+    );
+    this._treaties = new Map(
+      s.treaties.map((treaty) => [
+        `${Math.min(treaty.a, treaty.b)}:${Math.max(treaty.a, treaty.b)}`,
+        {
+          a: Math.min(treaty.a, treaty.b),
+          b: Math.max(treaty.a, treaty.b),
+          startedAt: treaty.startedAt,
+          expiresAt: treaty.expiresAt,
+        },
+      ]),
+    );
+    this._treatyProposals = new Map(
+      s.treatyProposals.map((proposal) => [
+        `${Math.min(proposal.a, proposal.b)}:${Math.max(proposal.a, proposal.b)}`,
+        {
+          a: Math.min(proposal.a, proposal.b),
+          b: Math.max(proposal.a, proposal.b),
+          proposerSmallID: proposal.proposerSmallID,
+          proposedAt: proposal.proposedAt,
+          expiresAt: proposal.expiresAt,
+        },
+      ]),
+    );
+    this._betrayalsAgainst = new Map(
+      s.betrayalsAgainst.map((b) => [`${b.victim}:${b.betrayer}`, b.count]),
+    );
+    this._betrayalRetaliations = new Map(
+      s.betrayalRetaliations.map((b) => [
+        `${b.victim}:${b.betrayer}`,
+        b.grantedAt,
+      ]),
+    );
+    this._betrayalExposure = new Map(
+      s.betrayalExposure.map((b) => [b.betrayer, b.expiresAt]),
+    );
+    this._ultimatums = new Map(
+      s.ultimatums.map((ultimatum) => [
+        `${Math.min(ultimatum.a, ultimatum.b)}:${Math.max(ultimatum.a, ultimatum.b)}`,
+        {
+          a: Math.min(ultimatum.a, ultimatum.b),
+          b: Math.max(ultimatum.a, ultimatum.b),
+          issuerSmallID: ultimatum.issuerSmallID,
+          demandGold: BigInt(ultimatum.demandGold),
+          issuedAt: ultimatum.issuedAt,
+          expiresAt: ultimatum.expiresAt,
+        },
+      ]),
+    );
+    this._ultimatumCooldowns = new Map(
+      s.ultimatumCooldowns.map((c) => [`${c.issuer}:${c.target}`, c.readyAt]),
+    );
+    this._ultimatumJustCauses = new Map(
+      s.ultimatumJustCauses.map((cause) => [
+        `${Math.min(cause.a, cause.b)}:${Math.max(cause.a, cause.b)}`,
+        {
+          a: Math.min(cause.a, cause.b),
+          b: Math.max(cause.a, cause.b),
+          issuerSmallID: cause.issuerSmallID,
+          expiresAt: cause.expiresAt,
+        },
+      ]),
+    );
+    this._diplomaticEmbargoes = new Map(
+      s.diplomaticEmbargoes.map((e) => [
+        `${e.issuer}:${e.target}`,
+        e.startedAt,
+      ]),
+    );
+    this._embargoToggleCooldowns = new Map(
+      s.embargoToggleCooldowns.map((c) => [
+        `${c.issuer}:${c.target}`,
+        c.readyAt,
+      ]),
+    );
     (this._railNetwork as RailNetworkImpl).restoreSnapshot(
       readVersioned(RailNetworkSnapshot, s.rail),
       r,
@@ -2093,6 +3690,14 @@ export class GameImpl implements Game {
       ).length + 1,
     );
 
+    // General XP for winning a war outright (fatia 4).
+    conqueror.awardGeneralXp(
+      conquered.type() === PlayerType.Bot
+        ? GENERAL_XP_AWARDS.tribeEliminated
+        : GENERAL_XP_AWARDS.playerEliminated,
+      "war",
+    );
+
     this.addUpdate({
       type: GameUpdateType.ConquestEvent,
       conquerorId: conqueror.id(),
@@ -2104,7 +3709,33 @@ export class GameImpl implements Game {
 
 export const GameSnapshot = snapshotType({
   name: "Game",
-  version: 1,
+  version: 7,
+  migrations: {
+    // v1 had no strong-diplomacy wars.
+    1: (d) => ({ ...d, wars: [] }),
+    // v2 had wars but no peace offers.
+    2: (d) => ({ ...d, peaceProposals: [] }),
+    // v3 had peace offers but no treaties or betrayal memory.
+    3: (d) => ({
+      ...d,
+      treaties: [],
+      treatyProposals: [],
+      betrayalsAgainst: [],
+    }),
+    // v4 had treaties but no ultimatums or diplomatic embargoes.
+    4: (d) => ({
+      ...d,
+      ultimatums: [],
+      ultimatumCooldowns: [],
+      ultimatumJustCauses: [],
+      diplomaticEmbargoes: [],
+      embargoToggleCooldowns: [],
+    }),
+    // v5 had betrayal memory but no total-just-cause retaliation.
+    5: (d) => ({ ...d, betrayalRetaliations: [] }),
+    // v6 had victim retaliation but no public betrayal exposure.
+    6: (d) => ({ ...d, betrayalExposure: [] }),
+  },
   schema: z.object({
     ticks: zInt(),
     startTick: zInt().nullable(),
@@ -2134,6 +3765,77 @@ export const GameSnapshot = snapshotType({
     shipStaggers: z.object({ tradeShip: zInt(), transportShip: zInt() }),
     nationMirvTargets: z.array(z.tuple([z.string(), zInt()])),
     mirvsLaunched: zInt(),
+    wars: z.array(
+      z.object({
+        a: zInt(),
+        b: zInt(),
+        declarerSmallID: zInt(),
+        declaredAt: zInt(),
+        activeAt: zInt(),
+      }),
+    ),
+    peaceProposals: z.array(
+      z.object({
+        a: zInt(),
+        b: zInt(),
+        proposerSmallID: zInt(),
+        proposedAt: zInt(),
+        expiresAt: zInt(),
+      }),
+    ),
+    treaties: z.array(
+      z.object({
+        a: zInt(),
+        b: zInt(),
+        startedAt: zInt(),
+        expiresAt: zInt(),
+      }),
+    ),
+    treatyProposals: z.array(
+      z.object({
+        a: zInt(),
+        b: zInt(),
+        proposerSmallID: zInt(),
+        proposedAt: zInt(),
+        expiresAt: zInt(),
+      }),
+    ),
+    betrayalsAgainst: z.array(
+      z.object({ victim: zInt(), betrayer: zInt(), count: zInt() }),
+    ),
+    betrayalRetaliations: z.array(
+      z.object({ victim: zInt(), betrayer: zInt(), grantedAt: zInt() }),
+    ),
+    betrayalExposure: z.array(
+      z.object({ betrayer: zInt(), expiresAt: zInt() }),
+    ),
+    ultimatums: z.array(
+      z.object({
+        a: zInt(),
+        b: zInt(),
+        issuerSmallID: zInt(),
+        demandGold: zInt(),
+        issuedAt: zInt(),
+        expiresAt: zInt(),
+      }),
+    ),
+    ultimatumCooldowns: z.array(
+      z.object({ issuer: zInt(), target: zInt(), readyAt: zInt() }),
+    ),
+    ultimatumJustCauses: z.array(
+      z.object({
+        a: zInt(),
+        b: zInt(),
+        issuerSmallID: zInt(),
+        expiresAt: zInt(),
+      }),
+    ),
+    diplomaticEmbargoes: z.array(
+      z.object({ issuer: zInt(), target: zInt(), startedAt: zInt() }),
+    ),
+    embargoToggleCooldowns: z.array(
+      z.object({ issuer: zInt(), target: zInt(), readyAt: zInt() }),
+    ),
     rail: VersionedSchema,
     water: VersionedSchema,
     sharedWaterCache: VersionedSchema,

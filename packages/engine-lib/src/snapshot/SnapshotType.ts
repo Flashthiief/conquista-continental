@@ -146,6 +146,9 @@ export const zBytes = () =>
   z.custom<Uint8Array>((v) => v instanceof Uint8Array, "expected bytes");
 export const zU16Array = () =>
   z.custom<Uint16Array>((v) => v instanceof Uint16Array, "expected u16s");
+/** Packed small integers (not tile refs, so no map bound applies). */
+export const zU32Array = () =>
+  z.custom<Uint32Array>((v) => v instanceof Uint32Array, "expected u32s");
 /** sfc32 state words, see PseudoRandom.getState. */
 export const zRandom = () => z.tuple([zInt(), zInt(), zInt(), zInt()]);
 /** A reference to a row of one of the snapshot's object tables. */

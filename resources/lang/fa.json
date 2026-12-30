@@ -3401,8 +3401,6 @@
     "graphics_refresh_modifier_desc": "این کلید و {key} را نگه دارید تا گرافیک به‌روزرسانی شود.",
     "ground_attack": "حمله زمینی",
     "ground_attack_desc": "یک حملهٔ زمینی به خانه‌ای که زیر مکان‌نما (ماوس) شماست ارسال کنید.",
-    "halloween_theme_desc": "نمایش پوسته هالووین در صفحه اصلی.",
-    "halloween_theme_label": "پوسته هالووین",
     "help_messages_desc": "نمایش نکات و هشدارهای زمینه‌ای در حین بازی، مانند هشدارهای محدودیت ارتش و توصیه‌های کلی گیم‌پلی.",
     "help_messages_label": "پیام‌های راهنما",
     "highlight_glow_strength_label": "شدت هایلایت",

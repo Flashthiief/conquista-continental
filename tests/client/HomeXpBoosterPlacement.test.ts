@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  adCovers,
   clampOffset,
   currentPlacement,
   onPlacement,
@@ -9,26 +8,6 @@ import {
   setPlacement,
   sideOf,
 } from "../../src/client/components/HomeXpBoosterPlacement";
-
-// An ad unit as Playwire adds it: a <body> child with a pw- id or class,
-// holding what it drew.
-function adUnit(
-  attrs: { id?: string; className?: string },
-  drawn: { left: number; top: number; width: number; height: number },
-): HTMLElement {
-  const unit = document.createElement("div");
-  if (attrs.id) unit.id = attrs.id;
-  if (attrs.className) unit.className = attrs.className;
-  const img = document.createElement("img");
-  img.getBoundingClientRect = () =>
-    new DOMRect(drawn.left, drawn.top, drawn.width, drawn.height);
-  unit.appendChild(img);
-  document.body.appendChild(unit);
-  return unit;
-}
-
-// The card in the bottom-right of a 1280x800 window.
-const card = new DOMRect(1190, 646, 74, 74);
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -91,38 +70,6 @@ describe("home XP booster placement", () => {
     expect(clampOffset(200, 74, 800, 100)).toBe(200);
     // No room for both: inside the window wins.
     expect(clampOffset(80, 190, 360, 180)).toBe(360 - 190 - 8);
-  });
-
-  it("counts a pw- unit once it has drawn over the card", () => {
-    adUnit(
-      { id: "pw-oop-right_rail" },
-      { left: 1119, top: 100, width: 160, height: 600 },
-    );
-    expect(adCovers(card)).toBe(true);
-  });
-
-  it("counts a unit known only by its pw- class (the corner video)", () => {
-    adUnit(
-      { className: "pw-corner-video" },
-      { left: 1100, top: 600, width: 180, height: 120 },
-    );
-    expect(adCovers(card)).toBe(true);
-  });
-
-  it("ignores an empty slot, an ad elsewhere and elements that aren't ads", () => {
-    adUnit(
-      { id: "pw-oop-right_rail" },
-      { left: 1119, top: 100, width: 0, height: 0 },
-    );
-    adUnit(
-      { id: "pw-oop-left_rail" },
-      { left: 0, top: 100, width: 160, height: 600 },
-    );
-    adUnit(
-      { id: "featured-stream" },
-      { left: 1100, top: 600, width: 180, height: 120 },
-    );
-    expect(adCovers(card)).toBe(false);
   });
 
   it("tells listeners when the placement changes, once", () => {

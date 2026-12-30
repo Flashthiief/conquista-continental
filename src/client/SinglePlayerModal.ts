@@ -37,6 +37,7 @@ import "./components/ToggleInputCard";
 import { modalHeader } from "./components/ui/ModalHeader";
 import { getPlayerCosmetics, prewarmCosmetics } from "./Cosmetics";
 import { crowdControl } from "./crowdcontrol/CrowdControlService";
+import type { OfficialMode } from "./GameModes";
 import { gamePortal } from "./GamePortal";
 import { GameStartingModal } from "./GameStartingModal";
 import { showInGameAlert } from "./InGameModal";
@@ -101,16 +102,6 @@ import { openSignIn } from "./tracking/LoginTracking";
  * rare rather than routine.
  */
 export const START_PREPARE_DEADLINE_MS = 15_000;
-
-/**
- * Ceiling on the portal midgame ad, deliberately far above
- * START_PREPARE_DEADLINE_MS: an ad creative routinely runs 15-30s and it has
- * to gate the start, because dispatching behind one puts gameplay — spawn
- * selection included — under a still-visible overlay. This exists only for an
- * SDK that never calls adFinished or adError at all. Off a portal,
- * requestMidgameAd() resolves immediately and none of this is reached.
- */
-export const MIDGAME_AD_DEADLINE_MS = 60_000;
 
 /**
  * `work`, or `onDeadline()` if it has not settled within `ms`. The timer is
@@ -883,6 +874,42 @@ export class SinglePlayerModal extends BaseModal {
     await this.startGame();
   }
 
+  /**
+   * Enters an official home-screen match (GameModes.ts) without opening the
+   * modal: the mode's fixed config, against nation AIs + tribes, starting
+   * immediately — bots complete every seat, so there is no lobby to wait
+   * for. Same launch path as the tutorial and the custom solo game, so name
+   * and cosmetics resolution behave exactly as they do there.
+   */
+  public async startOfficialMode(mode: OfficialMode): Promise<void> {
+    if (!mode.available || mode.config === null) return;
+    if (this.starting) return;
+    void prewarmCosmetics();
+    const config = mode.config;
+    await this.launch(async ({ resolvedName, cosmetics }, usernameInput) => {
+      const gameID = generateSingleplayerGameID();
+      return {
+        gameID,
+        gameStartInfo: {
+          gameID,
+          players: [
+            {
+              clientID: generateID(),
+              username: resolvedName.name,
+              clanTag: this.resolveClanTag(usernameInput, config.gameMode),
+              cosmetics,
+            },
+          ],
+          // Copy: the mode definition is shared module state and must never
+          // be mutated by a running game.
+          config: { ...config },
+          lobbyCreatedAt: Date.now(),
+        },
+        source: "singleplayer",
+      };
+    });
+  }
+
   // Reset all transient form state to ensure clean slate
   private resetOptions(): void {
     // Belt and braces with the finally in startGame(): closing and reopening
@@ -1404,7 +1431,6 @@ export class SinglePlayerModal extends BaseModal {
    * or startSoloWithGuide()
    * down with it on the re-entrancy guard.
    *
-   * The midgame ad is deliberately not part of this — see awaitMidgameAd.
    */
   private async resolveNameAndCosmetics(
     usernameInput: UsernameInput | null,
@@ -1445,32 +1471,6 @@ export class SinglePlayerModal extends BaseModal {
     );
 
     return prepared;
-  }
-
-  /**
-   * The portal midgame ad, on a bound of its own.
-   *
-   * Separate from resolveNameAndCosmetics because an ad is not the same kind
-   * of wait. It is the player watching something, legitimately for longer than
-   * START_PREPARE_DEADLINE_MS — racing it there cut real creatives short and
-   * dropped the player into spawn selection underneath a live overlay. So the
-   * ad gates the start, the button staying busy while it plays is correct
-   * rather than a hang, and MIDGAME_AD_DEADLINE_MS is sized only to catch an
-   * SDK that has stopped answering (requestMidgameAd resolves solely from its
-   * adFinished/adError callbacks).
-   *
-   * Only ever called for a start that is still live — an ad shown for a game
-   * that will not start is worse than no ad. Off a portal this resolves
-   * immediately.
-   */
-  private awaitMidgameAd(): Promise<void> {
-    return withDeadline(
-      gamePortal.requestMidgameAd(),
-      MIDGAME_AD_DEADLINE_MS,
-      () => {
-        console.warn("Midgame ad never signalled completion; starting anyway");
-      },
-    );
   }
 
   private resolveClanTag(
@@ -1786,14 +1786,11 @@ export class SinglePlayerModal extends BaseModal {
       // reopened and started again. The live attempt owns the start; this one
       // would otherwise race it into join-lobby with stale settings.
       //
-      // A start has exactly two side effects that leave this component, and
-      // BOTH must sit behind this check. Anything added here that escapes the
-      // component needs the same gate:
-      //   1. awaitMidgameAd() — shows the player a real ad, so an abandoned
-      //      attempt reaching it advertises a game that never starts, and a
-      //      reopened modal can put a second request in flight beside it.
-      //   2. the join-lobby dispatch — and everything downstream of it,
-      //      including Main's gameplayStart() and incrementGamesPlayed().
+      // A start has exactly one side effect that leaves this component, and
+      // it must sit behind this check. Anything added here that escapes the
+      // component needs the same gate: the join-lobby dispatch — and
+      // everything downstream of it, including Main's gameplayStart() and
+      // incrementGamesPlayed().
       // resolveNameAndCosmetics() above is deliberately NOT gated: its only
       // writes are validating stored cosmetic selections against the catalog
       // and profile, which happens on any cosmetics resolution (menu
@@ -1804,11 +1801,6 @@ export class SinglePlayerModal extends BaseModal {
       const detail = await build(prepared, usernameInput);
 
       // Building can wait on the network (a saved game's download).
-      if (attempt !== this.startAttempt) return;
-
-      await this.awaitMidgameAd();
-
-      // The ad is long enough that the modal can be closed while it runs.
       if (attempt !== this.startAttempt) return;
 
       // Global state the start installs (a scenario's map) goes in here,

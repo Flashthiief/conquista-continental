@@ -19,6 +19,7 @@ import type { RendererConfig, UnitState } from "../../types";
 import { UT_MISSILE_SILO, UT_SAM_LAUNCHER } from "../../types";
 import type { RenderSettings } from "../RenderSettings";
 import { createProgram } from "../utils/GlUtils";
+import { friendlySonarPositions, isStealthHidden } from "./StealthVisibility";
 
 import barFragSrc from "../shaders/bar/bar.frag.glsl?raw";
 import barVertSrc from "../shaders/bar/bar.vert.glsl?raw";
@@ -65,6 +66,8 @@ export class BarPass {
 
   private mapW: number;
   private warshipMaxHealth: number;
+  private localPlayerID = 0;
+  private friendlyOwners = new Set<number>();
   private veterancyHealthBonus: number;
 
   constructor(
@@ -139,15 +142,37 @@ export class BarPass {
     this.progressCount = 0;
     this.veterancyCount = 0;
 
-    // --- Health bars + veterancy pips (warships) ---
-    // Only warships carry health among mobile units, so this loop is effectively
-    // warship-only.
+    // --- Health bars + veterancy pips (warships + special ships) ---
+    const sonarPositions = friendlySonarPositions(
+      mobileUnits,
+      this.localPlayerID,
+      this.friendlyOwners,
+      this.mapW,
+    );
     for (const unit of mobileUnits.values()) {
       if (unit.health === null || unit.health <= 0) continue;
+      if (unit.dockedAircraft) continue; // parked plane: no sprite, no bar
+      // A hidden submarine/mine must not leak through its health bar.
+      if (
+        isStealthHidden(
+          unit,
+          sonarPositions,
+          this.config.destroyerSonarRange(),
+          this.localPlayerID,
+          this.friendlyOwners,
+          this.mapW,
+          gameTick,
+        )
+      ) {
+        continue;
+      }
       // Veteran warships have a higher effective max health, so a full veteran
       // ship reads as full. Shared with the engine's UnitImpl.maxHealth().
+      const baseMaxHealth =
+        this.config.unitInfo(unit.unitType as UnitType).maxHealth ??
+        this.warshipMaxHealth;
       const maxHealth = maxHealthWithVeterancy(
-        this.warshipMaxHealth,
+        baseMaxHealth,
         unit.veterancy,
         this.veterancyHealthBonus,
       );
@@ -165,6 +190,14 @@ export class BarPass {
       const progress = this.computeStructureProgress(unit, gameTick);
       if (progress !== null) this.pushProgress(unit, progress);
     }
+  }
+
+  setLocalPlayer(id: number): void {
+    this.localPlayerID = id;
+  }
+
+  setAllies(allies: Set<number>): void {
+    this.friendlyOwners = allies;
   }
 
   /** Render bars. Call once per frame after FX, before names. */

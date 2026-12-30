@@ -1,0 +1,10 @@
+# Assets com hash no nome: cache longo e imutável.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/_assets/*
+  Cache-Control: public, max-age=31536000, immutable
+# A página em si nunca fica presa em cache: build novo aparece na hora.
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+/
+  Cache-Control: public, max-age=0, must-revalidate

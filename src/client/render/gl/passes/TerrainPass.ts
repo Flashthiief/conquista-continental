@@ -4,8 +4,10 @@
  * Initial upload happens once; incremental updates flow through
  * applyTerrainRects() so water-nuke conversions (land → water) are reflected
  * live. Vertex shader transforms the map quad by the camera mat3; fragment
- * shader samples the RGBA8 terrain texture with nearest-neighbour filtering
- * so each terrain cell stays pixel-crisp at every zoom level.
+ * shader samples the RGBA8 terrain texture with bilinear filtering (plus
+ * mipmaps when zoomed out) so coasts and elevation bands blend smoothly
+ * instead of showing hard per-tile pixel steps. Territory fill/borders keep
+ * their own shader-side edge softening, so ownership stays readable.
  */
 
 import type { TerrainRect } from "../../types";
@@ -32,6 +34,7 @@ export class TerrainPass {
   private tex: WebGLTexture;
   private vao: WebGLVertexArrayObject;
   private uCamera: WebGLUniformLocation;
+  private uTimeMs: WebGLUniformLocation | null;
   private mapW: number;
   private mapH: number;
   // Base ocean (deep water) color; reused by applyTerrainRects and rebuilds.
@@ -62,6 +65,7 @@ export class TerrainPass {
       "TerrainPass",
     );
     this.uCamera = gl.getUniformLocation(this.program, "uCamera")!;
+    this.uTimeMs = gl.getUniformLocation(this.program, "uTimeMs");
 
     this.tex = createTexture2D(gl, {
       width: mapW,
@@ -70,8 +74,9 @@ export class TerrainPass {
       format: gl.RGBA,
       type: gl.UNSIGNED_BYTE,
       data: buildTerrainRGBA(terrainBytes, mapW, mapH, terrainColors),
-      filter: gl.NEAREST, // pixel-crisp at all zoom levels
+      filter: gl.LINEAR, // smooth coasts/elevation instead of pixel steps
     });
+    this.refreshMipmaps();
 
     this.vao = createMapQuad(gl, mapW, mapH);
   }
@@ -101,6 +106,28 @@ export class TerrainPass {
         terrainColors,
       ),
     );
+    this.refreshMipmaps();
+  }
+
+  /**
+   * (Re)build the mip chain after a terrain upload and select trilinear
+   * minification. Capped at level 4 (like MapLayerPass) to bound memory and
+   * generation cost on giant maps; zoomed further out than that, bilinear
+   * sampling of the coarsest mip still beats nearest-neighbour shimmer.
+   * Called on construction, colour changes and water-nuke rect updates —
+   * all rare, never per frame.
+   */
+  private refreshMipmaps(): void {
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, this.tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 4);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(
+      gl.TEXTURE_2D,
+      gl.TEXTURE_MIN_FILTER,
+      gl.LINEAR_MIPMAP_LINEAR,
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   }
 
   /**
@@ -144,6 +171,9 @@ export class TerrainPass {
       );
       offset += count;
     }
+    // Keep the mip chain in sync so zoomed-out views don't show the old
+    // coastline. Water nukes are rare, so a full regen is acceptable.
+    this.refreshMipmaps();
   }
 
   /** Render the terrain. Call with depth test disabled, no blending. */
@@ -151,6 +181,8 @@ export class TerrainPass {
     const gl = this.gl;
     gl.useProgram(this.program);
     gl.uniformMatrix3fv(this.uCamera, false, cameraMatrix);
+    // Drives the water shimmer / foam pulse in the fragment shader.
+    if (this.uTimeMs) gl.uniform1f(this.uTimeMs, performance.now());
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);

@@ -10,7 +10,6 @@ import {
 } from "@openfront/shared/CosmeticSchemas";
 import { STAFF_ROLES } from "@openfront/shared/StaffTag";
 import { colord } from "colord";
-import type { AmbientFx } from "./AmbientFx";
 import { staffTagText } from "./components/StaffTag";
 import { getCachedCosmetics } from "./CosmeticsCache";
 import { buildTerrainRowSpans } from "./render/frame/derive/TerrainRowSpans";
@@ -165,10 +164,7 @@ export class WebGLFrameBuilder {
   // player's update arrives (may take several ticks during join).
   private localPlayerSmallID = 0;
 
-  constructor(
-    private readonly view: MapRenderer,
-    private readonly ambientFx?: AmbientFx,
-  ) {
+  constructor(private readonly view: MapRenderer) {
     this.palette = new Float32Array(PALETTE_SIZE * 2 * 4);
     this.effectPalette = new Float32Array(
       PALETTE_SIZE * MAX_TRAIL_COLORS * EFFECT_PALETTE_BLOCKS * 4,
@@ -284,7 +280,6 @@ export class WebGLFrameBuilder {
     this.syncNukeImpacts(gameView);
     this.resolveDeadUnitExplosions(gameView);
     uploadFrameData(this.view, gameView.frameData());
-    this.ambientFx?.update(performance.now());
   }
 
   /**

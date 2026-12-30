@@ -2711,8 +2711,6 @@
     "graphics_refresh_modifier_desc": "Țineți apăsată această cheie și {key} pentru a reîmprospăta grafica",
     "ground_attack": "Atac terestru",
     "ground_attack_desc": "Trimite un atac sub cursor.",
-    "halloween_theme_desc": "Arată privirea de Halloween pe pagina principală.",
-    "halloween_theme_label": "Tema Halloween",
     "help_messages_desc": "Arată sfaturi contextuale și avertismente în timpul jocului, cum ar fi limita de avertismente și sfaturi generale pentru joc.",
     "help_messages_label": "Mesaj asistență",
     "highlight_glow_strength_label": "Putere evidențiere",

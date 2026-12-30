@@ -67,6 +67,13 @@ export function unitStateFromUpdate(u: UnitUpdate): UnitState {
     lastDeparture: u.lastDeparture ?? 0,
     level: u.level,
     veterancy: u.warshipState?.veterancy ?? 0,
+    lastCombatTick: u.warshipState?.lastCombatTick ?? -10000,
+    defensiveLineAnchor: u.warshipState?.defensiveLineAnchor,
+    dockedAircraft:
+      (u.unitType === "Fighter" ||
+        u.unitType === "Bomber" ||
+        u.unitType === "Carrier Plane") &&
+      u.warshipState?.state === "docked",
     hasTrainStation: u.hasTrainStation,
     trainType: trainTypeToNum(u.trainType),
     loaded: u.loaded ?? null,
@@ -102,6 +109,13 @@ export function applyUnitUpdateInPlace(target: UnitState, u: UnitUpdate): void {
   target.lastDeparture = u.lastDeparture ?? 0;
   target.level = u.level;
   target.veterancy = u.warshipState?.veterancy ?? 0;
+  target.lastCombatTick = u.warshipState?.lastCombatTick ?? -10000;
+  target.defensiveLineAnchor = u.warshipState?.defensiveLineAnchor;
+  target.dockedAircraft =
+    (u.unitType === "Fighter" ||
+      u.unitType === "Bomber" ||
+      u.unitType === "Carrier Plane") &&
+    u.warshipState?.state === "docked";
   target.hasTrainStation = u.hasTrainStation;
   target.trainType = trainTypeToNum(u.trainType);
   target.loaded = u.loaded ?? null;
@@ -176,6 +190,15 @@ export function playerStateFromUpdate(pu: PlayerUpdate): PlayerState {
     isDecaying: pu.isDecaying ?? false,
     markedDoomsdayClockTick: pu.markedDoomsdayClockTick ?? -1,
     betrayals: pu.betrayals!,
+    reputation: pu.reputation ?? 100,
+    wars: pu.wars ?? [],
+    peaceProposals: pu.peaceProposals ?? [],
+    personality: pu.personality,
+    treaties: pu.treaties ?? [],
+    treatyProposals: pu.treatyProposals ?? [],
+    ultimatums: pu.ultimatums ?? [],
+    diplomaticEmbargoes: pu.diplomaticEmbargoes ?? [],
+    general: pu.general,
     hasSpawned: pu.hasSpawned!,
     spawnTile: pu.spawnTile,
     lastDeleteUnitTick: pu.lastDeleteUnitTick!,

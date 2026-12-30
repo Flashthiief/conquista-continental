@@ -56,6 +56,7 @@ export class PlayerExecution implements Execution {
   }
 
   tick(ticks: number) {
+    this.player.tickGeneralAutoPick();
     this.player.decayRelations();
     for (const u of this.player.units()) {
       if (!Structures.has(u.type())) {
@@ -96,9 +97,17 @@ export class PlayerExecution implements Execution {
       return;
     }
 
-    const troopInc = this.config.troopIncreaseRate(this.player);
+    // General bonuses (fatia 4): logistics/treasury talents scale
+    // troop growth and worker gold for real players.
+    const general = this.player.generalEffects();
+    const troopInc =
+      this.config.troopIncreaseRate(this.player) *
+      (1 + general.troopGrowthPercent / 100);
     this.player.addTroops(troopInc);
-    const goldFromWorkers = this.config.goldAdditionRate(this.player);
+    const goldFromWorkers =
+      (this.config.goldAdditionRate(this.player) *
+        BigInt(100 + general.workerGoldPercent)) /
+      100n;
     this.player.addGold(goldFromWorkers);
 
     // Record stats

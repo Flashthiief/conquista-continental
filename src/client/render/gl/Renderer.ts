@@ -35,9 +35,11 @@ import { GLUnavailableError, initGL } from "./initGL";
 import { BarPass } from "./passes/BarPass";
 import { BorderComputePass } from "./passes/BorderComputePass";
 import { BorderStampPass } from "./passes/BorderStampPass";
+import { CombatFxPass } from "./passes/CombatFxPass";
 import { CoordinateGridPass } from "./passes/CoordinateGridPass";
 import { CrosshairPass } from "./passes/CrosshairPass";
 import { DefenseCoveragePass } from "./passes/DefenseCoveragePass";
+import { DefensiveLinePass } from "./passes/DefensiveLinePass";
 import { FalloutBloomPass } from "./passes/FalloutBloomPass";
 import { FalloutLightPass } from "./passes/FalloutLightPass";
 import { FxPass } from "./passes/fx-pass";
@@ -66,7 +68,6 @@ import { TrailPass } from "./passes/TrailPass";
 import { UnitPass } from "./passes/UnitPass";
 import { WorldTextPass } from "./passes/WorldTextPass";
 import type { RenderSettings } from "./RenderSettings";
-import type { SeasonalArt } from "./SeasonalArt";
 import { AffiliationPalette } from "./utils/Affiliation";
 import {
   EFFECT_PALETTE_BLOCKS,
@@ -147,6 +148,8 @@ export class GPURenderer {
   private unitPass: UnitPass;
   private namePass: NamePass;
   private fxPass: FxPass;
+  private combatFxPass: CombatFxPass;
+  private defensiveLinePass: DefensiveLinePass;
   private rangeCirclePass: RangeCirclePass;
   private samRadiusPass: SAMRadiusPass;
   private crosshairPass: CrosshairPass;
@@ -234,7 +237,6 @@ export class GPURenderer {
     settings: RenderSettings,
     raf: typeof requestAnimationFrame = requestAnimationFrame.bind(window),
     caf: typeof cancelAnimationFrame = cancelAnimationFrame.bind(window),
-    seasonal?: SeasonalArt,
   ) {
     this.canvas = canvas;
     // Settings are resolved (defaults + user overrides) by the caller and
@@ -598,7 +600,6 @@ export class GPURenderer {
       this.effectTex,
       this.settings,
       config,
-      seasonal,
     );
     this.namePass = new NamePass(
       gl,
@@ -607,7 +608,9 @@ export class GPURenderer {
       this.settings,
       config,
     );
-    this.fxPass = new FxPass(gl, header, this.settings, config, seasonal);
+    this.fxPass = new FxPass(gl, header, this.settings, config);
+    this.combatFxPass = new CombatFxPass(gl, this.mapW, config);
+    this.defensiveLinePass = new DefensiveLinePass(gl, this.mapW);
     this.barPass = new BarPass(gl, header, this.settings, config);
     this.worldTextPass = new WorldTextPass(gl, this.settings, config);
     this.worldTextPass.setMapWidth(this.mapW);
@@ -942,6 +945,8 @@ export class GPURenderer {
     this.frameTick++;
     this.unitPass.setFrameTick(this.frameTick);
     this.unitPass.updateUnits(units, gameTick);
+    this.combatFxPass.updateUnits(units, gameTick);
+    this.defensiveLinePass.updateUnits(units);
     this.samRadiusPass.setTick(gameTick);
     this.barPass.updateBars(units, this.lastStructures, gameTick);
     this.pointLightPass.updateLights(units);
@@ -968,6 +973,8 @@ export class GPURenderer {
       }
       this.samRadiusPass.setAllies(friendly);
       this.unitPass.setAllies(friendly);
+      this.barPass.setAllies(friendly);
+      this.combatFxPass.setAllies(friendly);
     }
   }
 
@@ -1038,11 +1045,6 @@ export class GPURenderer {
       highlandColor: hexToRgb(this.settings.terrain.highlandColor) ?? undefined,
       mountainColor: hexToRgb(this.settings.terrain.mountainColor) ?? undefined,
     });
-  }
-
-  /** Play a seasonal ambient effect at a tile (no-op in the normal look). */
-  spawnAmbientFx(tileRef: number): void {
-    this.fxPass.spawnAmbientFx(tileRef);
   }
 
   applyConquestEvents(events: ConquestFx[]): void {
@@ -1160,6 +1162,8 @@ export class GPURenderer {
     this.structurePass.setLocalPlayer(id);
     this.affiliationPalette.setLocalPlayer(id);
     this.unitPass.setLocalPlayer(id);
+    this.barPass.setLocalPlayer(id);
+    this.combatFxPass.setLocalPlayer(id);
     this.railroadPass.setLocalPlayer(id);
   }
 
@@ -1356,7 +1360,7 @@ export class GPURenderer {
     const gl = this.gl;
     const pe = this.settings.passEnabled;
     const [bgR, bgG, bgB] = hexToRgb(this.settings.terrain.backgroundColor) ?? [
-      60, 60, 60,
+      10, 31, 42,
     ];
     gl.clearColor(bgR / 255, bgG / 255, bgB / 255, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -1409,6 +1413,11 @@ export class GPURenderer {
     if (pe.fx) {
       this.fxPass.tick();
       this.fxPass.draw(cam, zoom);
+      // War animations (torpedoes, tracers, explosions, smoke, plane
+      // contrails/routes) above units, below names. Skipped in alt
+      // view like the spiral ribbons: strategic overlay stays clean.
+      if (!this.altView) this.defensiveLinePass.draw(cam);
+      if (!this.altView) this.combatFxPass.draw(cam, zoom);
     }
 
     // Grid shows on either trigger; names hide only under alt-view (space
@@ -1538,6 +1547,8 @@ export class GPURenderer {
     this.unitPass.dispose();
     this.namePass.dispose();
     this.fxPass.dispose();
+    this.combatFxPass.dispose();
+    this.defensiveLinePass.dispose();
     this.worldTextPass.dispose();
     this.selectionBoxPass.dispose();
     this.moveIndicatorPass.dispose();

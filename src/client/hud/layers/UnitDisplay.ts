@@ -13,6 +13,10 @@ import "../../components/OfIcon";
 import type { OfIconName } from "../../components/OfIcon";
 import { Controller } from "../../Controller";
 import {
+  airfieldBuildBlock,
+  ownAirfieldSlots,
+} from "../../controllers/SpecialUnitCommands";
+import {
   ConfirmGhostStructureEvent,
   InputHandler,
   ToggleStructureEvent,
@@ -43,6 +47,10 @@ interface BuildNeeds {
   gold: Gold;
   hasSilo: boolean;
   hasPort: boolean;
+  /** Own airfield exists (finished or not). */
+  hasAirfield: boolean;
+  /** A finished own airfield has a free aircraft slot. */
+  airfieldFreeSlot: boolean;
 }
 
 // Look. Sizes, colours, radii and spacing of each part live here, so a
@@ -162,7 +170,13 @@ export class UnitDisplay extends LitElement implements Controller {
   public inputHandler: InputHandler;
   private playerBuildables: BuildableUnit[] | null = null;
   // What this render builds from, read once in willUpdate().
-  private needs: BuildNeeds = { gold: 0n, hasSilo: false, hasPort: false };
+  private needs: BuildNeeds = {
+    gold: 0n,
+    hasSilo: false,
+    hasPort: false,
+    hasAirfield: false,
+    airfieldFreeSlot: false,
+  };
   // drawnState() as of the bar's last render, whatever asked for it.
   private lastDrawnState: string | null = null;
   // A measure of the hidden actions waits for the next frame.
@@ -171,6 +185,12 @@ export class UnitDisplay extends LitElement implements Controller {
   private keyboardLayout = new KeyboardLayoutController(this);
   private _cities = 0;
   private _warships = 0;
+  private _destroyers = 0;
+  private _submarines = 0;
+  private _carriers = 0;
+  private _airfields = 0;
+  private _fighters = 0;
+  private _bombers = 0;
   private _factories = 0;
   private _missileSilo = 0;
   private _port = 0;
@@ -694,10 +714,13 @@ export class UnitDisplay extends LitElement implements Controller {
   // reads them once here instead of once per tile.
   private buildNeeds(): BuildNeeds {
     const player = this.game?.myPlayer();
+    const airfieldBlock = airfieldBuildBlock(ownAirfieldSlots(player));
     return {
       gold: player?.gold() ?? 0n,
       hasSilo: (player?.units(UnitType.MissileSilo).length ?? 0) > 0,
       hasPort: (player?.units(UnitType.Port).length ?? 0) > 0,
+      hasAirfield: airfieldBlock !== "no_airfield",
+      airfieldFreeSlot: airfieldBlock === null,
     };
   }
 
@@ -711,7 +734,14 @@ export class UnitDisplay extends LitElement implements Controller {
         if (!needs.hasSilo) return "locked";
         break;
       case UnitType.Warship:
+      case UnitType.Submarine:
+      case UnitType.Destroyer:
+      case UnitType.AircraftCarrier:
         if (!needs.hasPort) return "locked";
+        break;
+      case UnitType.Fighter:
+      case UnitType.Bomber:
+        if (!needs.airfieldFreeSlot) return "locked";
         break;
     }
     return this.cost(item) <= needs.gold ? "ready" : "poor";
@@ -727,9 +757,22 @@ export class UnitDisplay extends LitElement implements Controller {
     state: Exclude<BuildState, "ready">,
   ): string {
     if (state === "poor") return translateText("build_menu.not_enough_money");
+    if (item === UnitType.Fighter || item === UnitType.Bomber) {
+      // No airfield yet vs every airfield full: different fixes
+      // (build one vs upgrade/build another), so say which.
+      return translateText(
+        this.needs.hasAirfield
+          ? "build_menu.airfield_full"
+          : "build_menu.aircraft_needs_airfield",
+      );
+    }
     return translateText("build_menu.requires", {
       unit: translateText(
-        item === UnitType.Warship ? "unit_type.port" : "unit_type.missile_silo",
+        item === UnitType.AtomBomb ||
+          item === UnitType.HydrogenBomb ||
+          item === UnitType.MIRV
+          ? "unit_type.missile_silo"
+          : "unit_type.port",
       ),
     });
   }
@@ -757,6 +800,12 @@ export class UnitDisplay extends LitElement implements Controller {
     this._samLauncher = player.totalUnitLevels(UnitType.SAMLauncher);
     this._factories = player.totalUnitLevels(UnitType.Factory);
     this._warships = player.totalUnitLevels(UnitType.Warship);
+    this._destroyers = player.totalUnitLevels(UnitType.Destroyer);
+    this._submarines = player.totalUnitLevels(UnitType.Submarine);
+    this._carriers = player.totalUnitLevels(UnitType.AircraftCarrier);
+    this._airfields = player.totalUnitLevels(UnitType.Airfield);
+    this._fighters = player.totalUnitLevels(UnitType.Fighter);
+    this._bombers = player.totalUnitLevels(UnitType.Bomber);
     // Most ticks change nothing the bar shows: it draws again only when
     // something did since it last drew, or while a tooltip (with its live
     // cost) is open.
@@ -789,6 +838,12 @@ export class UnitDisplay extends LitElement implements Controller {
       this._missileSilo,
       this._samLauncher,
       this._warships,
+      this._destroyers,
+      this._submarines,
+      this._carriers,
+      this._airfields,
+      this._fighters,
+      this._bombers,
       ...BuildMenus.types.map((type) => this.buildState(type, needs)),
     ].join();
   }
@@ -888,6 +943,54 @@ export class UnitDisplay extends LitElement implements Controller {
               UnitType.Warship,
               "warship",
               this.getHotkey("buildWarship", "Digit7"),
+              needs,
+            )}
+            ${this.renderUnitItem(
+              "destroyer",
+              this._destroyers,
+              UnitType.Destroyer,
+              "destroyer",
+              "",
+              needs,
+            )}
+            ${this.renderUnitItem(
+              "submarine",
+              this._submarines,
+              UnitType.Submarine,
+              "submarine",
+              "",
+              needs,
+            )}
+            ${this.renderUnitItem(
+              "aircraft-carrier",
+              this._carriers,
+              UnitType.AircraftCarrier,
+              "aircraft_carrier",
+              "",
+              needs,
+            )}
+            ${this.renderUnitItem(
+              "airfield",
+              this._airfields,
+              UnitType.Airfield,
+              "airfield",
+              "",
+              needs,
+            )}
+            ${this.renderUnitItem(
+              "fighter",
+              this._fighters,
+              UnitType.Fighter,
+              "fighter",
+              "",
+              needs,
+            )}
+            ${this.renderUnitItem(
+              "bomber",
+              this._bombers,
+              UnitType.Bomber,
+              "bomber",
+              "",
               needs,
             )}
             ${this.renderUnitItem(

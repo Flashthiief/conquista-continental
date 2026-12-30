@@ -28,7 +28,9 @@ export class EmbargoAllExecution implements Execution {
 
       if (this.action === "start") {
         if (!me.hasEmbargoAgainst(p)) me.addEmbargo(p, false);
-      } else {
+      } else if (!mg.hasDiplomaticEmbargo(me, p)) {
+        // Embargo-all never lifts a diplomatic embargo: that one is
+        // a public diplomatic act with its own lift paths.
         if (me.hasEmbargoAgainst(p)) me.stopEmbargo(p);
       }
     }

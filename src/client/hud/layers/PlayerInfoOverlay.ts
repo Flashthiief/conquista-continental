@@ -52,25 +52,20 @@ import { ShowPlayerChatEvent } from "./ChatModal";
 import { ShowPlayerEmojiMenuEvent } from "./EmojiTable";
 import { ImmunityBarVisibleEvent } from "./ImmunityTimer";
 import "./RelationSmiley";
+import { PLAYER_INFO_UNIT_COUNTERS } from "./lib/UnitCounters";
 import { CloseRadialMenuEvent } from "./RadialMenu";
 import { SpawnBarVisibleEvent } from "./SpawnTimer";
 import { visiblePlayerCard } from "./VisiblePlayerCard";
 const soldierIconAquarius = assetUrl("images/SoldierIconAquarius.svg");
 const allianceIcon = assetUrl("images/AllianceIcon.svg");
 const traitorIcon = assetUrl("images/TraitorIcon.svg");
-const warshipIcon = assetUrl("images/BattleshipIconWhite.svg");
 const emojiIcon = assetUrl("images/EmojiIconWhite.svg");
 const chatIcon = assetUrl("images/ChatIconWhite.svg");
 const requestAllianceIcon = assetUrl("images/AllianceIconWhite.svg");
 const breakAllianceIcon = assetUrl("images/TraitorIconWhite.svg");
 const targetIcon = assetUrl("images/TargetIconWhite.svg");
 const boatIcon = assetUrl("images/BoatIconWhite.svg");
-const cityIcon = assetUrl("images/CityIconWhite.svg");
-const factoryIcon = assetUrl("images/FactoryIconWhite.svg");
 const goldCoinIcon = assetUrl("images/GoldCoinIcon.svg");
-const missileSiloIcon = assetUrl("images/MissileSiloIconWhite.svg");
-const portIcon = assetUrl("images/PortIcon.svg");
-const samLauncherIcon = assetUrl("images/SamLauncherIconWhite.svg");
 const soldierIcon = assetUrl("images/SoldierIcon.svg");
 
 function euclideanDistWorld(
@@ -389,11 +384,17 @@ export class PlayerInfoOverlay extends LitElement implements Controller {
     }
   }
 
-  private displayUnitCount(player: PlayerView, type: UnitType, icon: string) {
+  private displayUnitCount(
+    player: PlayerView,
+    type: UnitType,
+    icon: string,
+    labelKey: string,
+  ) {
     return !this.game.config().isUnitDisabled(type)
       ? html`<div
           class="flex items-center justify-center gap-0.5 lg:gap-1 p-0.5 lg:p-1 border rounded-md border-gray-500 text-[10px] lg:text-xs w-9 lg:w-12 h-6 lg:h-7"
           translate="no"
+          title=${translateText(labelKey)}
         >
           <img
             src=${icon}
@@ -796,25 +797,19 @@ export class PlayerInfoOverlay extends LitElement implements Controller {
               ${this.renderPlayerNameIcons(playerIcons)} ${betrayalHtml ?? ""}
               ${allianceHtml ?? ""}
             </div>
-            <!-- The six counts take 308px in a row; short of that, two rows
-                 of three. -->
+            <!-- Eleven counts (originals + the five special naval units):
+                 they wrap into rows instead of squeezing the name. -->
             <div
-              class="flex gap-0.5 lg:gap-1 items-center mt-0.5 lg:@max-[460px]:basis-full lg:@max-[460px]:flex-wrap lg:@max-[308px]:max-w-38"
+              class="flex flex-wrap gap-0.5 lg:gap-1 items-center mt-0.5 lg:@max-[460px]:basis-full"
             >
-              ${this.displayUnitCount(player, UnitType.City, cityIcon)}
-              ${this.displayUnitCount(player, UnitType.Factory, factoryIcon)}
-              ${this.displayUnitCount(player, UnitType.Port, portIcon)}
-              ${this.displayUnitCount(
-                player,
-                UnitType.MissileSilo,
-                missileSiloIcon,
+              ${PLAYER_INFO_UNIT_COUNTERS.map((counter) =>
+                this.displayUnitCount(
+                  player,
+                  counter.type,
+                  assetUrl(`images/${counter.icon}`),
+                  counter.labelKey,
+                ),
               )}
-              ${this.displayUnitCount(
-                player,
-                UnitType.SAMLauncher,
-                samLauncherIcon,
-              )}
-              ${this.displayUnitCount(player, UnitType.Warship, warshipIcon)}
             </div>
           </div>
         </div>

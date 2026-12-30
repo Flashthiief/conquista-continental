@@ -11,6 +11,7 @@ export const PREVIEW_ASSET_PATHS = [
   "atlases/fx-atlas.png",
   "atlases/icon-atlas.png",
   "atlases/unit-atlas.png",
+  "atlases/special-unit-atlas.png",
   "maps/australia/manifest.json",
   "maps/australia/map4x.bin",
 ] as const;

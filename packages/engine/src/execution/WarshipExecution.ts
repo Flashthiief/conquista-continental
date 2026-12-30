@@ -1,5 +1,5 @@
 import { TileRef } from "@openfront/engine-api/game/GameMap";
-import { UnitType } from "@openfront/engine-api/game/GameTypes";
+import { Aircraft, UnitType } from "@openfront/engine-api/game/GameTypes";
 import { PseudoRandom } from "@openfront/engine-lib/PseudoRandom";
 import {
   zFinite,
@@ -19,6 +19,7 @@ import {
   Unit,
   UnitParams,
 } from "../game/Game";
+import { assignHomePort, syncNavalLevel } from "../game/NavalLevel";
 import { WaterPathFinder } from "../pathfinding/PathFinder";
 import { PathStatus } from "../pathfinding/types";
 import { execSnapshotType } from "../snapshot/ExecutionSnapshot";
@@ -32,6 +33,7 @@ import type {
   SnapshotReader,
   SnapshotWriter,
 } from "../snapshot/SnapshotContext";
+import { fartherEndpoint, patrolEndpoints } from "./SeaNavigation";
 import { ShellExecution } from "./ShellExecution";
 
 export class WarshipExecution implements Execution {
@@ -56,6 +58,7 @@ export class WarshipExecution implements Execution {
     this.random = new PseudoRandom(mg.ticks());
     if (isUnit(this.input)) {
       this.warship = this.input;
+      syncNavalLevel(mg, this.warship);
     } else {
       const spawn = this.input.owner.canBuild(
         UnitType.Warship,
@@ -72,6 +75,9 @@ export class WarshipExecution implements Execution {
         spawn,
         this.input,
       );
+      // Home port = building port; naval level tracks it (display
+      // and identity — warship power scales with veterancy instead).
+      assignHomePort(mg, this.warship, spawn);
     }
     this.lastObservedPatrolTile = this.warship.warshipState().patrolTile;
   }
@@ -81,6 +87,7 @@ export class WarshipExecution implements Execution {
       this.warship.delete();
       return;
     }
+    syncNavalLevel(this.mg, this.warship);
     const isInCombat = this.warship.warshipState().isInCombat ?? false;
     if (this.lastEmittedCombat && !isInCombat) {
       this.warship.touch();
@@ -134,8 +141,19 @@ export class WarshipExecution implements Execution {
       return;
     }
 
-    // Priority 2: Fight enemy warship if in range
-    if (this.warship.targetUnit()?.type() === UnitType.Warship) {
+    // Priority 2: Fight enemy surface ship / carrier plane if in range.
+    // A submarine is NEVER a warship target (rodada 29/12): only a
+    // destroyer torpedo or another submarine can damage one, even
+    // while it is revealed/sonar-held. ShellExecution also refuses
+    // submarine targets as a backstop.
+    if (
+      this.warship.targetUnit()?.type() === UnitType.Warship ||
+      this.warship.targetUnit()?.type() === UnitType.Destroyer ||
+      this.warship.targetUnit()?.type() === UnitType.AircraftCarrier ||
+      this.warship.targetUnit()?.type() === UnitType.CarrierPlane ||
+      this.warship.targetUnit()?.type() === UnitType.Fighter ||
+      this.warship.targetUnit()?.type() === UnitType.Bomber
+    ) {
       this.shootTarget();
       this.patrol();
       return;
@@ -247,12 +265,31 @@ export class WarshipExecution implements Execution {
   }
 
   private findRetreatAggroTarget(): Unit | undefined {
-    return this.findBestTarget([UnitType.TransportShip, UnitType.Warship]);
+    // No Submarine: warship shells can never damage one (29/12).
+    return this.findBestTarget([
+      UnitType.TransportShip,
+      UnitType.Warship,
+      UnitType.Destroyer,
+      UnitType.AircraftCarrier,
+      UnitType.CarrierPlane,
+      UnitType.Fighter,
+      UnitType.Bomber,
+    ]);
   }
 
   private findTargetUnit(): Unit | undefined {
     return this.findBestTarget(
-      [UnitType.TransportShip, UnitType.Warship, UnitType.TradeShip],
+      [
+        UnitType.TransportShip,
+        UnitType.Warship,
+        UnitType.Destroyer,
+        UnitType.AircraftCarrier,
+        UnitType.CarrierPlane,
+        UnitType.Fighter,
+        UnitType.Bomber,
+        // No Submarine: only destroyer/submarine torpedoes hurt one.
+        UnitType.TradeShip,
+      ],
       true,
     );
   }
@@ -295,8 +332,12 @@ export class WarshipExecution implements Execution {
         unit.owner() === owner ||
         !owner.canAttackPlayer(unit.owner(), true) ||
         this.alreadySentShell.has(unit) ||
-        (unit.type() === UnitType.Warship &&
-          unit.warshipState().state === "docked")
+        ((unit.type() === UnitType.Warship ||
+          Aircraft.has(unit.type())) &&
+          unit.warshipState().state === "docked") ||
+        // Submarines are never warship targets (rodada 29/12), even
+        // if a caller passes the type in.
+        unit.type() === UnitType.Submarine
       ) {
         continue;
       }
@@ -337,7 +378,11 @@ export class WarshipExecution implements Execution {
       }
 
       const typePriority =
-        type === UnitType.TransportShip ? 0 : type === UnitType.Warship ? 1 : 2;
+        type === UnitType.TransportShip
+          ? 0
+          : type === UnitType.TradeShip
+            ? 2
+            : 1;
 
       if (
         bestUnit === undefined ||
@@ -673,6 +718,13 @@ export class WarshipExecution implements Execution {
     }
   }
 
+  /**
+   * Trade-ship capture is a WARSHIP-ONLY job (rodada 29/12): the
+   * special ships (destroyer/submarine/carrier/plane) may sink a
+   * trade ship with their weapons, but they never capture one —
+   * this is the only captureUnit call for trade ships in the
+   * engine, and no special execution hunts them for capture.
+   */
   private huntDownTradeShip() {
     this.warship.updateWarshipState({ isInCombat: true });
     for (let i = 0; i < 2; i++) {
@@ -732,8 +784,58 @@ export class WarshipExecution implements Execution {
   }
 
   private patrol() {
+    // Player move order first (regression 29/12: "não consigo mover
+    // as unidades navais"): sail straight to the ordered tile, only
+    // then resume directional patrol around it. Without this the
+    // patrol-axis endpoint could send the ship away from where the
+    // player clicked, reading as ignoring the order.
+    const ordered = this.warship.warshipState().orderedMoveTile;
+    if (ordered !== undefined && this.mg.isValidRef(ordered)) {
+      if (this.warship.tile() === ordered) {
+        this.warship.updateWarshipState({ orderedMoveTile: undefined });
+      } else {
+        const result = this.pathfinder.next(this.warship.tile(), ordered);
+        if (
+          result.status === PathStatus.COMPLETE ||
+          result.status === PathStatus.NEXT
+        ) {
+          this.warship.move(result.node);
+          if (result.node === ordered) {
+            this.warship.updateWarshipState({ orderedMoveTile: undefined });
+            this.warship.setTargetTile(undefined);
+          }
+          return;
+        }
+        // No path: step to the best adjacent water toward it instead
+        // of freezing; only give up when no step closes distance.
+        const step = this.bestNeighborToward(ordered);
+        if (step !== undefined) {
+          this.warship.move(step);
+          return;
+        }
+        this.warship.updateWarshipState({ orderedMoveTile: undefined });
+      }
+    }
     if (this.warship.targetTile() === undefined) {
-      this.warship.setTargetTile(this.randomTile());
+      // Directional back-and-forth (Matheus 2026-12-29): fixed axis
+      // endpoints instead of a fresh random tile per arrival, which
+      // read as drifting/spinning. Random only as a fallback.
+      const patrolTile = this.warship.warshipState().patrolTile;
+      const ends =
+        patrolTile !== undefined && this.mg.isValidRef(patrolTile)
+          ? patrolEndpoints(
+              this.mg,
+              patrolTile,
+              Math.floor(this.mg.config().warshipPatrolRange() / 2),
+              this.warship.id(),
+              (tile) => !this.mg.isShoreline(tile),
+            )
+          : undefined;
+      this.warship.setTargetTile(
+        ends !== undefined
+          ? fartherEndpoint(this.mg, this.warship.tile(), ends)
+          : this.randomTile(),
+      );
       if (this.warship.targetTile() === undefined) {
         return;
       }

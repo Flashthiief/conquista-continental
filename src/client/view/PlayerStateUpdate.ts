@@ -33,6 +33,18 @@ export function applyStateUpdate(target: PlayerState, pu: PlayerUpdate): void {
   }
   if (pu.isDecaying !== undefined) target.isDecaying = pu.isDecaying;
   if (pu.betrayals !== undefined) target.betrayals = pu.betrayals;
+  if (pu.reputation !== undefined) target.reputation = pu.reputation;
+  if (pu.wars !== undefined) target.wars = pu.wars;
+  if (pu.peaceProposals !== undefined)
+    target.peaceProposals = pu.peaceProposals;
+  if (pu.personality !== undefined) target.personality = pu.personality;
+  if (pu.treaties !== undefined) target.treaties = pu.treaties;
+  if (pu.treatyProposals !== undefined)
+    target.treatyProposals = pu.treatyProposals;
+  if (pu.ultimatums !== undefined) target.ultimatums = pu.ultimatums;
+  if (pu.diplomaticEmbargoes !== undefined)
+    target.diplomaticEmbargoes = pu.diplomaticEmbargoes;
+  if (pu.general !== undefined) target.general = pu.general;
   if (pu.hasSpawned !== undefined) target.hasSpawned = pu.hasSpawned;
   if (pu.spawnTile !== undefined) target.spawnTile = pu.spawnTile;
   if (pu.lastDeleteUnitTick !== undefined) {

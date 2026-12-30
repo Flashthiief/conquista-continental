@@ -41,19 +41,46 @@ void main() {
   vGlow = isHBomb;
   float scale = mix(1.0, uHBombGlowScale, isHBomb);
 
+  // Special units (submarine..bomber, atlas cols >= SPECIAL_FIRST_COL)
+  // render enlarged (mine/fighter excepted, below), sprite filling the
+  // enlarged quad, so they read clearly at normal match zoom — bigger
+  // than trade ships and warships. quadScale enlarges geometry only;
+  // vCellUV below still uses `scale`, so the sprite itself grows with
+  // the quad.
+  float isSpecial = step(float(SPECIAL_FIRST_COL) - 0.5, atlasCol);
+  // The naval mine is the exception: much smaller than the other specials
+  // (and than a warship).
+  // The fighter is smaller than the bomber/capital ships: agile, not a
+  // capital unit.
+  float isMine = step(abs(atlasCol - float(NAVAL_MINE_COL)), 0.5);
+  float isFighter = step(abs(atlasCol - float(FIGHTER_COL)), 0.5);
+  float specialScale = mix(
+    float(SPECIAL_QUAD_SCALE_X100) / 100.0,
+    float(NAVAL_MINE_QUAD_SCALE_X100) / 100.0,
+    isMine
+  );
+  specialScale = mix(
+    specialScale,
+    float(FIGHTER_QUAD_SCALE_X100) / 100.0,
+    isFighter
+  );
+  float quadScale = scale * mix(1.0, specialScale, isSpecial);
+
   // UNIT_SIZE is in world-space tiles — no zoom division needed.
   // Units scale with the map like territory tiles do.
-  float halfSize = uUnitSize * 0.5 * scale;
+  float halfSize = uUnitSize * 0.5 * quadScale;
 
   vec2 center = vec2(worldX + 0.5, worldY + 0.5);
   vec2 offset = (aPos - 0.5) * halfSize * 2.0;
-  // Heading: clockwise from up, 256 = full circle. World y grows downwards.
-  if (aInstFlags.w > 0.0) {
-    float a = aInstFlags.w * (6.28318530718 / 256.0);
-    float c = cos(a);
-    float s = sin(a);
-    offset = vec2(offset.x * c - offset.y * s, offset.x * s + offset.y * c);
-  }
+  // Special ships/planes (cols >= SPECIAL_FIRST_COL, mine excepted)
+  // are drawn bow/nose-up; rotate the quad so it follows the heading byte
+  // (angle/2π×256, (sin θ, -cos θ) = movement direction). vCellUV below
+  // stays in sprite space. The mine does not rotate.
+  float isShip = isSpecial * (1.0 - isMine);
+  float theta = aInstFlags.w * (6.28318530718 / 256.0) * isShip;
+  float c = cos(theta);
+  float sn = sin(theta);
+  offset = mat2(c, sn, -sn, c) * offset;
   vec2 worldPos = center + offset;
   vWorldPos = worldPos;
 

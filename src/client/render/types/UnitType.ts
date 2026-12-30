@@ -21,6 +21,15 @@ export const UT_SAM_MISSILE = "SAMMissile" as const;
 export const UT_SHELL = "Shell" as const;
 export const UT_MIRV_WARHEAD = "MIRV Warhead" as const;
 export const UT_TRAIN = "Train" as const;
+// Special naval units (fatia 6)
+export const UT_SUBMARINE = "Submarine" as const;
+export const UT_DESTROYER = "Destroyer" as const;
+export const UT_AIRCRAFT_CARRIER = "Aircraft Carrier" as const;
+export const UT_CARRIER_PLANE = "Carrier Plane" as const;
+export const UT_NAVAL_MINE = "Naval Mine" as const;
+// Land air force (2026-12-29)
+export const UT_FIGHTER = "Fighter" as const;
+export const UT_BOMBER = "Bomber" as const;
 
 // Structures
 export const UT_CITY = "City" as const;
@@ -29,6 +38,7 @@ export const UT_FACTORY = "Factory" as const;
 export const UT_DEFENSE_POST = "Defense Post" as const;
 export const UT_SAM_LAUNCHER = "SAM Launcher" as const;
 export const UT_MISSILE_SILO = "Missile Silo" as const;
+export const UT_AIRFIELD = "Airfield" as const;
 
 // ---------------------------------------------------------------------------
 // Derived sets
@@ -41,6 +51,7 @@ export const STRUCTURE_TYPES: ReadonlySet<string> = new Set([
   UT_DEFENSE_POST,
   UT_SAM_LAUNCHER,
   UT_MISSILE_SILO,
+  UT_AIRFIELD,
 ]);
 
 export const NUKE_TYPES: ReadonlySet<string> = new Set([
@@ -99,4 +110,19 @@ export const ALL_UNIT_TYPES = [
   UT_SAM_LAUNCHER,
   UT_MISSILE_SILO,
   UT_TRAIN,
+  // Special naval units — MUST be listed here: this feeds
+  // RendererConfig.unitTypes, and UnitPass only draws unit types present
+  // in that header. Omitting them made specials invisible in game even
+  // though they existed and cost gold (bug reported 2026-12-28).
+  UT_SUBMARINE,
+  UT_DESTROYER,
+  UT_AIRCRAFT_CARRIER,
+  UT_CARRIER_PLANE,
+  UT_NAVAL_MINE,
+  // Land air force — same invisibility rule as the specials above:
+  // Airfield renders via StructurePass, Fighter/Bomber via UnitPass
+  // atlas cols 17/18 (special-unit-atlas cells 4/5).
+  UT_AIRFIELD,
+  UT_FIGHTER,
+  UT_BOMBER,
 ] as const;

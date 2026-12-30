@@ -1,6 +1,7 @@
 import { TileRef } from "@openfront/engine-api/game/GameMap";
 import { MessageType, UnitType } from "@openfront/engine-api/game/GameTypes";
 import { renderNumber } from "@openfront/engine-lib/Format";
+import { GENERAL_XP_AWARDS } from "@openfront/engine-lib/General";
 import {
   zInt,
   zPlayerRef,
@@ -33,6 +34,30 @@ export class TradeShipExecution implements Execution {
   private tilesTraveled = 0;
   private motionPlanId = 1;
   private motionPlanDst: TileRef | null = null;
+  /** Returning to origin because a blockade closed the route:
+   *  arrival pays ZERO gold (29/12j, lost voyage). */
+  private returningBlocked = false;
+  /** Cached blockade-avoiding route (tiles left to sail). */
+  private detourPath: TileRef[] | null = null;
+  private detourDst: TileRef | null = null;
+  private detourComputedTick = -10_000;
+  /** Perf (29/12 freeze): route-crosses-blockade verdict cache. */
+  private routeCrossesCache: boolean | null = null;
+  private routeCrossesTick = -10_000;
+  /** Blocker set the cached detour was computed against. */
+  private detourBlockersKey = "";
+  /** Detour A* computations this tick, shared game-wide: when a
+   *  line forms, every merchant on the route used to recompute its
+   *  detour in the SAME tick (freeze on clicking defensive line,
+   *  29/12l). Budget spreads them over a few ticks; waiting
+   *  merchants hold position. Deterministic: execution order is. */
+  private static detourBudget = new WeakMap<
+    Game,
+    { tick: number; count: number }
+  >();
+  /** Anchored destroyers, shared by every merchant for one tick. */
+  private static anchoredCache: { tick: number; units: Unit[] } | null =
+    null;
 
   constructor(
     private origOwner: Player,
@@ -75,6 +100,12 @@ export class TradeShipExecution implements Execution {
 
     const tradeShipOwner = this.tradeShip.owner();
     const dstPortOwner = this._dstPort.owner();
+    // Capture (owner change) comes from a normal warship hunting
+    // the ship down (WarshipExecution.huntDownTradeShip) or, since
+    // 29/12j, from a destroyer anchored in a defensive line whose
+    // blockade the merchant crossed. Other specials — submarine,
+    // carrier, plane, free-sailing destroyer — may sink a trade
+    // ship but never capture one.
     if (this.wasCaptured !== true && this.origOwner !== tradeShipOwner) {
       // Store as variable in case ship is recaptured by previous owner
       this.wasCaptured = true;
@@ -91,7 +122,10 @@ export class TradeShipExecution implements Execution {
 
     // If a player captures another player's port while trading we should delete
     // the ship.
-    if (dstPortOwner.id() === this.srcPort.owner().id()) {
+    if (
+      !this.returningBlocked &&
+      dstPortOwner.id() === this.srcPort.owner().id()
+    ) {
       this.tradeShip.delete(false);
       this.active = false;
       return;
@@ -141,6 +175,25 @@ export class TradeShipExecution implements Execution {
     }
 
     const dst = this._dstPort.tile();
+    // Naval blockade (29/12j): a defensive line blocks passage
+    // for everyone except allies. Merchants route AROUND the
+    // blockade radius; if no route exists (blockade closing a
+    // river mouth), the ship returns to its origin port and the
+    // voyage pays zero. War enemies that still cross are
+    // captured by the line destroyer itself.
+    const blockadeStep = this.blockadeStep(curTile, dst);
+    if (blockadeStep === "complete") {
+      this.complete();
+      return;
+    }
+    if (blockadeStep !== null) {
+      if (this.mg.isWater(blockadeStep) && this.mg.isShoreline(blockadeStep)) {
+        this.tradeShip.setSafeFromPirates();
+      }
+      this.tradeShip.move(blockadeStep);
+      this.tilesTraveled++;
+      return;
+    }
     const result = this.pathFinder.next(curTile, dst);
 
     switch (result.status) {
@@ -180,9 +233,25 @@ export class TradeShipExecution implements Execution {
     }
   }
 
+  /**
+   * Merchant gold rule (Matheus, 29/12f): sinking a trade ship pays
+   * the sinker ZERO gold — bomber, carrier plane, torpedo, mine,
+   * nuke, shell, all of them. The only piracy payout is here: a
+   * normal warship (or a defensive-line blockade destroyer,
+   * 29/12j) captures the ship and the captured ship reaches the
+   * captor's port. Audit 29/12f: no kill-reward gold exists anywhere
+   * else in the engine; this comment + tests/BomberMerchant29 lock
+   * the rule in.
+   */
   private complete() {
     this.active = false;
     this.tradeShip!.delete(false);
+    if (this.returningBlocked) {
+      // Blocked voyage returned to origin: no arrival, no gold
+      // for anyone (29/12j). The port economy is untouched; the
+      // next merchant spawns on the normal schedule.
+      return;
+    }
     const gold = this.mg
       .config()
       .tradeShipGold(this.tilesTraveled, this.tradeShip!.owner());
@@ -210,10 +279,20 @@ export class TradeShipExecution implements Execution {
         .stats()
         .boatCapturedTrade(this.tradeShip!.owner(), this.origOwner, gold);
     } else {
-      this.srcPort.owner().addGold(gold, this.srcPort.tile());
-      this._dstPort.owner().addGold(gold, this._dstPort.tile());
-      this.srcPort.owner().addTradeGold(gold);
-      this._dstPort.owner().addTradeGold(gold);
+      // General trade bonus (fatia 4) applies per recipient: each port
+      // owner's class/talents scale their own share.
+      const srcGold = tradeGoldWithGeneralBonus(this.srcPort.owner(), gold);
+      const dstGold = tradeGoldWithGeneralBonus(this._dstPort.owner(), gold);
+      this.srcPort.owner().addGold(srcGold, this.srcPort.tile());
+      this._dstPort.owner().addGold(dstGold, this._dstPort.tile());
+      this.srcPort.owner().addTradeGold(srcGold);
+      this._dstPort.owner().addTradeGold(dstGold);
+      this.srcPort
+        .owner()
+        .awardGeneralXp(GENERAL_XP_AWARDS.tradeShipArrival, "trade");
+      this._dstPort
+        .owner()
+        .awardGeneralXp(GENERAL_XP_AWARDS.tradeShipArrival, "trade");
       // Record stats
       this.mg
         .stats()
@@ -228,6 +307,283 @@ export class TradeShipExecution implements Execution {
 
   activeDuringSpawnPhase(): boolean {
     return false;
+  }
+
+
+  /** Anchored non-ally destroyers whose blockade this merchant
+   *  must not cross (allies pass free; everyone else is blocked,
+   *  peace or war). */
+  private blockers(): Unit[] {
+    // Perf: hundreds of merchants used to each scan every player and
+    // destroyer every tick. The anchored list is computed once per
+    // tick for the whole game; friendliness is a cheap filter.
+    const tick = this.mg.ticks();
+    let cache = TradeShipExecution.anchoredCache;
+    if (cache === null || cache.tick !== tick) {
+      const units: Unit[] = [];
+      for (const player of this.mg.players()) {
+        for (const d of player.units(UnitType.Destroyer)) {
+          if (
+            d.isActive() &&
+            d.warshipState().defensiveLineAnchor !== undefined
+          ) {
+            units.push(d);
+          }
+        }
+      }
+      cache = { tick, units };
+      TradeShipExecution.anchoredCache = cache;
+    }
+    if (cache.units.length === 0) return cache.units;
+    const owner = this.tradeShip!.owner();
+    return cache.units.filter(
+      (d) => d.owner() !== owner && !owner.isFriendly(d.owner()),
+    );
+  }
+
+  private insideBlockade(tile: TileRef, blockers: Unit[]): boolean {
+    const r = this.mg.config().destroyerBlockadeRadius();
+    return blockers.some(
+      (d) => this.mg.euclideanDistSquared(tile, d.tile()) <= r * r,
+    );
+  }
+
+  /**
+   * One step of blockade-aware sailing. Returns a tile to move
+   * to, "complete" when the blocked return reached origin, or
+   * null to sail the normal route (no blockade in the way).
+   */
+  private blockadeStep(
+    curTile: TileRef,
+    dst: TileRef,
+  ): TileRef | "complete" | null {
+    if (this.wasCaptured) return null;
+    const blockers = this.blockers();
+    if (blockers.length === 0) return null;
+
+    // Already inside a blockade radius (line formed on top of
+    // us, or the origin port itself is blockaded): the avoiding
+    // search below cannot leave the disc, so the ship returns
+    // home unpaid instead of sailing through. Peace is never
+    // captured; war capture is the destroyer's own decision.
+
+    const target = this.returningBlocked ? this.srcPort.tile() : dst;
+    if (curTile === target) {
+      return this.returningBlocked ? "complete" : null;
+    }
+
+    // Does the normal route cross a blockade? Only then detour.
+    // Perf: this used to rebuild the full route for every merchant
+    // every tick whenever ANY destroyer was anchored anywhere —
+    // the freeze Matheus reported. Now: a geometric pre-check
+    // (blocker disc vs the straight ship->dst segment, with slack
+    // for route curvature) skips distant blockades entirely, and
+    // the exact verdict is cached, staggered per merchant.
+    if (!this.returningBlocked && this.detourPath === null) {
+      const r = this.mg.config().destroyerBlockadeRadius() + 24;
+      const ax = this.mg.x(curTile);
+      const ay = this.mg.y(curTile);
+      const bx = this.mg.x(dst);
+      const by = this.mg.y(dst);
+      const dx = bx - ax;
+      const dy = by - ay;
+      const lenSq = dx * dx + dy * dy || 1;
+      const nearRoute = blockers.some((d) => {
+        const px = this.mg.x(d.tile()) - ax;
+        const py = this.mg.y(d.tile()) - ay;
+        const t = Math.max(0, Math.min(1, (px * dx + py * dy) / lenSq));
+        const ex = px - t * dx;
+        const ey = py - t * dy;
+        return ex * ex + ey * ey <= r * r;
+      });
+      if (!nearRoute) return null;
+      const stagger = (this.tradeShip?.id() ?? 0) % 30;
+      if (this.routeCrossesCache === null) {
+        // First verdict after a line forms: stagger by ship id so
+        // a whole convoy does not pathfind in the same tick. Hold
+        // position until our slot (peace is never captured).
+        if ((this.mg.ticks() + stagger) % 30 !== 0) return curTile;
+      }
+      if (
+        this.routeCrossesCache === null ||
+        this.mg.ticks() - this.routeCrossesTick >= 30 + stagger
+      ) {
+        this.routeCrossesTick = this.mg.ticks();
+        const route = this.pathFinder.findPath(curTile, dst);
+        this.routeCrossesCache =
+          route !== null &&
+          route.some((t) => t !== dst && this.insideBlockade(t, blockers));
+      }
+      if (!this.routeCrossesCache) return null;
+    }
+
+    // (Re)compute the avoiding route only when exhausted, the
+    // target changed, or the blocker set changed. The old
+    // every-100-ticks recompute made every detouring merchant
+    // re-run A* in sync — freeze, unfreeze, freeze again (29/12l).
+    const blockersKey = blockers
+      .map((d) => `${d.id()}@${d.tile()}`)
+      .join(",");
+    const stale =
+      this.detourPath === null ||
+      this.detourPath.length === 0 ||
+      this.detourDst !== target ||
+      this.detourBlockersKey !== blockersKey;
+    if (stale) {
+      if (!this.claimDetourBudget()) return curTile; // hold a tick
+      this.detourComputedTick = this.mg.ticks();
+      this.detourDst = target;
+      this.detourBlockersKey = blockersKey;
+      this.detourPath = this.avoidingPath(curTile, target, blockers);
+      if (this.detourPath === null && !this.returningBlocked) {
+        // No way through: return to origin, unpaid.
+        this.returningBlocked = true;
+        this._dstPort = this.srcPort;
+        this.tradeShip!.setTargetUnit(this.srcPort);
+        this.tradeShip!.touch();
+        this.motionPlanDst = null;
+        this.detourDst = this.srcPort.tile();
+        this.detourPath = this.avoidingPath(
+          curTile,
+          this.srcPort.tile(),
+          blockers,
+        );
+        if (this.detourPath === null) {
+          // Even the way home is inside the radius: sail home by
+          // the normal route (peace cannot be captured).
+          return null;
+        }
+      }
+      if (this.detourPath === null) return null;
+    }
+    const path = this.detourPath!;
+    while (path.length > 0 && path[0] === curTile) path.shift();
+    const next = path[0];
+    if (next === undefined) {
+      this.detourPath = null;
+      return curTile === target && this.returningBlocked
+        ? "complete"
+        : null;
+    }
+    // Never step into the radius (blockade may have moved/formed).
+    if (next !== target && this.insideBlockade(next, blockers)) {
+      this.detourPath = null;
+      this.detourComputedTick = -10_000;
+      return curTile; // hold one tick, recompute next tick
+    }
+    path.shift();
+    this.motionPlanDst = null;
+    return next;
+  }
+
+  private claimDetourBudget(): boolean {
+    const tick = this.mg.ticks();
+    let budget = TradeShipExecution.detourBudget.get(this.mg);
+    if (budget === undefined || budget.tick !== tick) {
+      budget = { tick, count: 0 };
+      TradeShipExecution.detourBudget.set(this.mg, budget);
+    }
+    if (budget.count >= 2) return false;
+    budget.count++;
+    return true;
+  }
+
+  /** A* over water avoiding blockade discs. Null: no route.
+   *  Binary-heap open list: the old linear scan + splice was
+   *  quadratic in expansions and froze the game for over a second
+   *  when a defensive line formed on a busy route (29/12l). */
+  private avoidingPath(
+    from: TileRef,
+    to: TileRef,
+    blockers: Unit[],
+  ): TileRef[] | null {
+    const mg = this.mg;
+    const blocked = (t: TileRef) =>
+      t !== to && t !== from && this.insideBlockade(t, blockers);
+    const heapTile: TileRef[] = [from];
+    const heapF: number[] = [0];
+    const heapPush = (tile: TileRef, f: number) => {
+      heapTile.push(tile);
+      heapF.push(f);
+      let i = heapTile.length - 1;
+      while (i > 0) {
+        const parent = (i - 1) >> 1;
+        if (heapF[parent] <= heapF[i]) break;
+        [heapTile[parent], heapTile[i]] = [heapTile[i], heapTile[parent]];
+        [heapF[parent], heapF[i]] = [heapF[i], heapF[parent]];
+        i = parent;
+      }
+    };
+    const heapPop = (): TileRef => {
+      const top = heapTile[0];
+      const lastTile = heapTile.pop()!;
+      const lastF = heapF.pop()!;
+      if (heapTile.length > 0) {
+        heapTile[0] = lastTile;
+        heapF[0] = lastF;
+        let i = 0;
+        for (;;) {
+          const l = 2 * i + 1;
+          const r = l + 1;
+          let smallest = i;
+          if (l < heapF.length && heapF[l] < heapF[smallest]) smallest = l;
+          if (r < heapF.length && heapF[r] < heapF[smallest]) smallest = r;
+          if (smallest === i) break;
+          [heapTile[smallest], heapTile[i]] = [heapTile[i], heapTile[smallest]];
+          [heapF[smallest], heapF[i]] = [heapF[i], heapF[smallest]];
+          i = smallest;
+        }
+      }
+      return top;
+    };
+    const cameFrom = new Map<TileRef, TileRef>();
+    const gScore = new Map<TileRef, number>([[from, 0]]);
+    const closed = new Set<TileRef>();
+    const h = (t: TileRef) =>
+      Math.abs(mg.x(t) - mg.x(to)) + Math.abs(mg.y(t) - mg.y(to));
+    let expansions = 0;
+    while (heapTile.length > 0) {
+      const cur = heapPop();
+      if (closed.has(cur)) continue;
+      closed.add(cur);
+      if (cur === to) {
+        const path: TileRef[] = [];
+        let t: TileRef | undefined = to;
+        while (t !== undefined && t !== from) {
+          path.push(t);
+          t = cameFrom.get(t);
+        }
+        path.reverse();
+        return path;
+      }
+      // Bounded search: an impossible detour must not freeze a tick.
+      if (++expansions > 40_000) return null;
+      const neighbors: TileRef[] = [];
+      mg.forEachNeighbor(cur, (n) => neighbors.push(n));
+      const cx = mg.x(cur);
+      const cy = mg.y(cur);
+      for (const [dx, dy] of [
+        [1, 1],
+        [1, -1],
+        [-1, 1],
+        [-1, -1],
+      ] as const) {
+        if (mg.isValidCoord(cx + dx, cy + dy)) {
+          neighbors.push(mg.ref(cx + dx, cy + dy));
+        }
+      }
+      for (const n of neighbors) {
+        if (!mg.isWater(n) && n !== to) continue;
+        if (blocked(n) || closed.has(n)) continue;
+        const g = (gScore.get(cur) ?? Infinity) + 1;
+        if (g < (gScore.get(n) ?? Infinity)) {
+          gScore.set(n, g);
+          cameFrom.set(n, cur);
+          heapPush(n, g + h(n));
+        }
+      }
+    }
+    return null;
   }
 
   dstPort(): TileRef {
@@ -247,6 +603,7 @@ export class TradeShipExecution implements Execution {
       tilesTraveled: this.tilesTraveled,
       motionPlanId: this.motionPlanId,
       motionPlanDst: this.motionPlanDst,
+      returningBlocked: this.returningBlocked,
       origOwner: w.player(this.origOwner),
       srcPort: w.unit(this.srcPort),
       dstPort: w.unit(this._dstPort),
@@ -264,6 +621,7 @@ export class TradeShipExecution implements Execution {
     this.tilesTraveled = s.tilesTraveled;
     this.motionPlanId = s.motionPlanId;
     this.motionPlanDst = s.motionPlanDst;
+    this.returningBlocked = s.returningBlocked ?? false;
     this.origOwner = r.player(s.origOwner);
     this.srcPort = r.unit(s.srcPort);
     this._dstPort = r.unit(s.dstPort);
@@ -280,6 +638,7 @@ const TradeShipExecutionStateSchema = z.object({
   tilesTraveled: zInt(),
   motionPlanId: zInt(),
   motionPlanDst: zTile().nullable(),
+  returningBlocked: z.boolean().optional(),
   origOwner: zPlayerRef(),
   srcPort: zRef(),
   dstPort: zRef(),
@@ -292,3 +651,10 @@ export const TradeShipExecutionSnapshot = execSnapshotType({
   schema: TradeShipExecutionStateSchema,
   cls: () => TradeShipExecution,
 });
+
+/** Trade-ship gold scaled by the recipient general's trade bonus. */
+function tradeGoldWithGeneralBonus(owner: Player, gold: bigint): bigint {
+  const percent = owner.generalEffects().tradePercent;
+  if (percent === 0) return gold;
+  return (gold * BigInt(100 + percent)) / 100n;
+}

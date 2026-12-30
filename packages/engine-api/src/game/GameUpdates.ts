@@ -36,7 +36,7 @@ export interface GameUpdateViewData {
    */
   packedMotionPlans?: Uint32Array;
   /**
-   * Packed unit updates (stride of 21 floats per unit, see UNIT_UPDATE_STRIDE).
+   * Packed unit updates (UNIT_UPDATE_STRIDE floats per unit, see PackedUnitUpdates).
    */
   packedUnitUpdates?: Float64Array;
   /**
@@ -289,6 +289,34 @@ export interface PlayerUpdate {
   hasSpawned?: boolean;
   spawnTile?: TileRef;
   betrayals?: number;
+  /** Public reputation 0-100 (strong diplomacy). */
+  reputation?: number;
+  /**
+   * Tick until which this player is exposed for betrayal (strong
+   * diplomacy): anyone may attack/declare on them with no warning
+   * and no reputation cost. 0/absent = not exposed.
+   */
+  betrayalExposedUntil?: number;
+  /** Declared/active wars this player is in (strong diplomacy). */
+  wars?: WarView[];
+  /** Pending peace offers to/from this player (strong diplomacy). */
+  peaceProposals?: PeaceProposalView[];
+  /** Nation AI personality (strong diplomacy); absent for humans/tribes. */
+  personality?: NationPersonality;
+  /** Active non-aggression treaties (strong diplomacy). */
+  treaties?: TreatyView[];
+  /** Pending treaty offers to/from this player (strong diplomacy). */
+  treatyProposals?: TreatyProposalView[];
+  /** Pending ultimatums to/from this player (strong diplomacy). */
+  ultimatums?: UltimatumView[];
+  /**
+   * SmallIDs this player diplomatically embargoes (strong diplomacy).
+   * Public: anyone can see who embargoes whom; trade ships between
+   * the pair stop/never sail while it stands.
+   */
+  diplomaticEmbargoes?: number[];
+  /** The player's general (fatia 4); absent for tribes / general off. */
+  general?: GeneralView;
   lastDeleteUnitTick?: Tick;
   isLobbyCreator?: boolean;
   /** Scenario nations: a human may be assigned this one. */
@@ -301,6 +329,118 @@ export interface AllianceView {
   createdAt: Tick;
   expiresAt: Tick;
   hasExtensionRequest: boolean;
+}
+
+/** One war from the owning player's point of view (smallIDs, like allies). */
+export interface WarView {
+  other: number;
+  declarer: number;
+  declaredAt: Tick;
+  /** Attacks unlock at this tick; before it the warning window is running. */
+  activeAt: Tick;
+}
+
+/** One pending peace offer from the owning player's point of view. */
+export interface PeaceProposalView {
+  other: number;
+  /** True when the owner proposed and is waiting for the answer. */
+  outgoing: boolean;
+  proposedAt: Tick;
+  expiresAt: Tick;
+}
+
+/**
+ * Nation AI personality (strong diplomacy, fatia 3): derived
+ * deterministically from the nation's name/id, public information the
+ * panel may show. It biases alliance/war/peace/treaty thresholds; it
+ * never grants resources.
+ */
+export type NationPersonality =
+  | "expansionist"
+  | "merchant"
+  | "isolationist"
+  | "vengeful";
+
+/** One active non-aggression treaty from the owner's point of view. */
+export interface TreatyView {
+  other: number;
+  startedAt: Tick;
+  expiresAt: Tick;
+}
+
+/** One pending treaty offer from the owning player's point of view. */
+export interface TreatyProposalView {
+  other: number;
+  /** True when the owner proposed and is waiting for the answer. */
+  outgoing: boolean;
+  proposedAt: Tick;
+  expiresAt: Tick;
+}
+
+/**
+ * One pending ultimatum from the owning player's point of view:
+ * pay `demandGold` indemnity by `expiresAt` or the issuer may
+ * declare war with a reduced warning window (just cause).
+ */
+export interface UltimatumView {
+  other: number;
+  /** True when the owner issued it and is waiting for the answer. */
+  outgoing: boolean;
+  demandGold: number;
+  issuedAt: Tick;
+  expiresAt: Tick;
+}
+
+/**
+ * General classes (fatia 4): a sober AtWar-style strategy pick — one
+ * small bonus, one light drawback. Humans choose once from the HUD
+ * card; nation AIs derive it from their personality. Tribes have no
+ * general. Constants/effects live in engine-lib/src/General.ts.
+ */
+export type GeneralClass =
+  | "diplomat"
+  | "strategist"
+  | "commander"
+  | "administrator";
+
+/**
+ * General talents (fatia 4): three branches (diplomacy / economy /
+ * military), three talents each. One pick per level (2-10), offered
+ * one per branch; picking the same talent again raises its rank.
+ */
+export type GeneralTalent =
+  | "mediator"
+  | "firm_word"
+  | "embassy_network"
+  | "trade_routes"
+  | "treasury"
+  | "logistics"
+  | "border_guard"
+  | "offensive_doctrine"
+  | "mobilization";
+
+/** Public general state of a real player (human/nation). */
+export interface GeneralView {
+  /** Null until a human picks a class (nations start with theirs). */
+  generalClass: GeneralClass | null;
+  level: number;
+  xp: number;
+  /** XP at the current level's floor / next level's threshold. */
+  xpForLevel: number;
+  xpForNextLevel: number | null;
+  /** Talent picks in order; repeats are ranks. */
+  talents: GeneralTalent[];
+  /** Level-up picks waiting for the human's choice (bots auto-pick). */
+  pendingTalentChoices: number;
+  /** The three talents on offer for the next pending pick, if any. */
+  talentOffers: GeneralTalent[];
+  /**
+   * Tick at which the game auto-picks the pending class/talent by
+   * the human's play style if they have not clicked (2026-12-29,
+   * 60s per choice). Null when nothing is pending. Client shows
+   * the countdown discreetly on the general card.
+   */
+  autoPickAtTick: number | null;
 }
 
 export interface AllianceRequestUpdate {

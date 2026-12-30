@@ -1,3 +1,26 @@
+# Conquista Continental (nome provisório)
+
+Fork do [OpenFrontIO](https://github.com/openfrontio/OpenFrontIO) com
+diplomacia forte em tempo real (declaração de guerra com aviso, tratados,
+reputação, traição exposta), general com classes e talentos, unidades
+especiais navais (submarino furtivo, destroyer com sonar, minas,
+porta-aviões) e força aérea de terra (aeródromo, caça, bombardeiro).
+Desenvolvido por Matheus Lima com assistência de IA, a partir do código
+aberto do OpenFront — todo o crédito da base é do projeto OpenFront e de
+seus contribuidores. Este não é um produto oficial do OpenFront.
+
+**Licenças:** código sob GNU AGPL v3 (ver [LICENSE](LICENSE), avisos de
+copyright preservados); assets de `resources/` sob CC BY-SA 4.0 com
+atribuição a OpenFront (ver [LICENSE-ASSETS](LICENSE-ASSETS) e
+[LICENSING.md](LICENSING.md)).
+
+**Deploy solo (Cloudflare Pages):** conectar este repositório no Pages com
+comando de build `bash deploy/cloudflare-pages/build-solo.sh`, output
+`static`, variável `NODE_VERSION=24`. Detalhes em
+[deploy/cloudflare-pages/README.md](deploy/cloudflare-pages/README.md).
+
+---
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="proprietary/images/OpenFrontLogoDark.svg">

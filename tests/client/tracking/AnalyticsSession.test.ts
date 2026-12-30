@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AdblockState } from "../../../src/client/AdGatekeeper";
 import {
   EventTracker,
   type AnalyticsEvent,
@@ -11,7 +10,6 @@ import {
   firstSession,
   isRevisit,
   sessionEntry,
-  type AdblockSource,
 } from "../../../src/client/tracking/AnalyticsSession";
 
 const HOST = "openfront.io";
@@ -126,23 +124,6 @@ describe("AnalyticsSession", () => {
     document.dispatchEvent(new Event("visibilitychange"));
   };
 
-  // An ad gate whose reading arrives when `emit` is called, or at subscribe
-  // time when `known` is set (AdGatekeeper emits a known state immediately).
-  function gate(known?: AdblockState) {
-    let listener: ((s: AdblockState) => void) | null = null;
-    const unsubscribe = vi.fn(() => {
-      listener = null;
-    });
-    const source: AdblockSource = {
-      subscribe: (fn) => {
-        listener = fn;
-        if (known !== undefined) fn(known);
-        return unsubscribe;
-      },
-    };
-    return { source, unsubscribe, emit: (s: AdblockState) => listener?.(s) };
-  }
-
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(1_700_000_000_000);
@@ -163,7 +144,7 @@ describe("AnalyticsSession", () => {
   });
 
   it("starts as soon as the player is known when ads never show", () => {
-    session.playerKnown(true, null);
+    session.playerKnown(true);
     tracker.flush();
     expect(sent()).toEqual([
       {
@@ -176,8 +157,8 @@ describe("AnalyticsSession", () => {
   });
 
   it("only starts once", () => {
-    session.playerKnown(false, null);
-    session.playerKnown(true, null);
+    session.playerKnown(false);
+    session.playerKnown(true);
     tracker.flush();
     expect(sent()).toHaveLength(1);
   });
@@ -190,96 +171,13 @@ describe("AnalyticsSession", () => {
       firstSession: undefined,
       startedAt: Date.now(),
     });
-    session.playerKnown(undefined, null);
+    session.playerKnown(undefined);
     tracker.flush();
     expect(sent()).toEqual([{ event: "session_start", entry: "direct" }]);
   });
 
-  it("waits for the ad gate's reading", () => {
-    const g = gate();
-    session.playerKnown(false, g.source);
-    tracker.flush();
-    expect(sent()).toEqual([]);
-
-    g.emit("blocked");
-    tracker.flush();
-    expect(sent()).toEqual([
-      {
-        event: "session_start",
-        entry: "discord",
-        first_session: true,
-        adblock: true,
-        ad_free: false,
-      },
-    ]);
-    expect(g.unsubscribe).toHaveBeenCalled();
-    vi.advanceTimersByTime(10_000);
-    tracker.flush();
-    expect(sent()).toHaveLength(1);
-  });
-
-  it("sends at once when the gate is already blocked", () => {
-    const g = gate("blocked");
-    session.playerKnown(false, g.source);
-    tracker.flush();
-    expect(sent()).toEqual([
-      expect.objectContaining({ event: "session_start", adblock: true }),
-    ]);
-    expect(g.unsubscribe).toHaveBeenCalled();
-  });
-
-  it("keeps waiting on clear, and sends the state at the end of the wait", () => {
-    const g = gate("clear");
-    session.playerKnown(false, g.source);
-    vi.advanceTimersByTime(4_999);
-    tracker.flush();
-    expect(sent()).toEqual([]);
-    vi.advanceTimersByTime(1);
-    tracker.flush();
-    expect(sent()).toEqual([
-      expect.objectContaining({ event: "session_start", adblock: false }),
-    ]);
-    expect(g.unsubscribe).toHaveBeenCalled();
-  });
-
-  it("sends blocked when a clear gate turns blocked within the wait", () => {
-    const g = gate("clear");
-    session.playerKnown(false, g.source);
-    vi.advanceTimersByTime(2_000);
-    g.emit("blocked");
-    tracker.flush();
-    expect(sent()).toEqual([
-      expect.objectContaining({ event: "session_start", adblock: true }),
-    ]);
-  });
-
-  it("sends the gate's state so far when hidden during the wait", () => {
-    const g = gate("clear");
-    session.playerKnown(false, g.source);
-    window.dispatchEvent(new Event("pagehide"));
-    expect(sent()[0]).toEqual(
-      expect.objectContaining({ event: "session_start", adblock: false }),
-    );
-  });
-
-  it("starts without adblock after 5s with no reading", () => {
-    const g = gate();
-    session.playerKnown(false, g.source);
-    vi.advanceTimersByTime(4_999);
-    tracker.flush();
-    expect(sent()).toEqual([]);
-    vi.advanceTimersByTime(1);
-    tracker.flush();
-    const [start] = sent();
-    expect(start).not.toHaveProperty("adblock");
-    expect(g.unsubscribe).toHaveBeenCalled();
-    g.emit("blocked");
-    tracker.flush();
-    expect(sent()).toHaveLength(1);
-  });
-
   it("ends with the seconds since the page loaded when the page is hidden", () => {
-    session.playerKnown(true, null);
+    session.playerKnown(true);
     vi.advanceTimersByTime(42_400);
     setVisibility("hidden");
     expect(sent()).toEqual([
@@ -308,14 +206,14 @@ describe("AnalyticsSession", () => {
   });
 
   it("sends one end per hide, even when pagehide follows visibilitychange", () => {
-    session.playerKnown(true, null);
+    session.playerKnown(true);
     setVisibility("hidden");
     window.dispatchEvent(new Event("pagehide"));
     expect(sent().filter((e) => e.event === "session_end")).toHaveLength(1);
   });
 
   it("ends again, longer, after the page is shown and hidden again", () => {
-    session.playerKnown(true, null);
+    session.playerKnown(true);
     vi.advanceTimersByTime(10_000);
     setVisibility("hidden");
     vi.advanceTimersByTime(20_000);
@@ -327,9 +225,8 @@ describe("AnalyticsSession", () => {
     ]);
   });
 
-  it("sends the start before the end when hidden while waiting for the gate", () => {
-    const g = gate();
-    session.playerKnown(false, g.source);
+  it("sends the start before the end when hidden after the player is known", () => {
+    session.playerKnown(false);
     window.dispatchEvent(new Event("pagehide"));
     expect(sent()).toEqual([
       {
@@ -340,14 +237,11 @@ describe("AnalyticsSession", () => {
       },
       { event: "session_end", seconds: 0 },
     ]);
-    expect(g.unsubscribe).toHaveBeenCalled();
   });
 
   it("sends the start on hide before the player is known, and not again after", () => {
     window.dispatchEvent(new Event("pagehide"));
-    const g = gate();
-    session.playerKnown(true, g.source);
-    g.emit("clear");
+    session.playerKnown(true);
     tracker.flush();
     expect(sent()).toEqual([
       { event: "session_start", entry: "discord", first_session: true },

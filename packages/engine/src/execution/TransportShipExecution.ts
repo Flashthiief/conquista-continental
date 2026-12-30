@@ -109,6 +109,22 @@ export class TransportShipExecution implements Execution {
       return;
     }
 
+    // Strong diplomacy: launching against a real player declares war
+    // (blocked during the warning) and the birth shield blocks outright.
+    if (
+      this.target.isPlayer() &&
+      !this.attacker.isFriendly(this.target as Player)
+    ) {
+      const attempt = mg.attemptDiplomaticAttack(
+        this.attacker,
+        this.target as Player,
+      );
+      if (attempt !== "allowed" && attempt !== "betrayal") {
+        this.active = false;
+        return;
+      }
+    }
+
     if (this.target.isPlayer() && !this.attacker.canAttackPlayer(this.target)) {
       this.active = false;
       return;
@@ -273,6 +289,22 @@ export class TransportShipExecution implements Execution {
             );
           }
           return;
+        }
+        // War may have been declared (or an alliance formed) en route:
+        // if diplomacy now blocks the landing, refund instead of taking
+        // the tile. attemptDiplomaticAttack is idempotent for an
+        // already-declared war, so this never re-declares.
+        if (this.target.isPlayer() && !this.attacker.isFriendly(this.target)) {
+          const attempt = this.mg.attemptDiplomaticAttack(
+            this.attacker,
+            this.target,
+          );
+          if (attempt !== "allowed" && attempt !== "betrayal") {
+            this.attacker.addTroops(this.boat.troops());
+            this.boat.delete(false);
+            this.active = false;
+            return;
+          }
         }
         this.attacker.conquer(this.dst);
         if (this.target.isPlayer() && this.attacker.isFriendly(this.target)) {

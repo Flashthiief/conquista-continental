@@ -20,6 +20,11 @@ import type {
   SnapshotReader,
   SnapshotWriter,
 } from "../snapshot/SnapshotContext";
+import {
+  AirfieldExecution,
+  BomberExecution,
+  FighterExecution,
+} from "./AirForceExecution";
 import { CityExecution } from "./CityExecution";
 import { DefensePostExecution } from "./DefensePostExecution";
 import { FactoryExecution } from "./FactoryExecution";
@@ -28,6 +33,11 @@ import { MissileSiloExecution } from "./MissileSiloExecution";
 import { NukeExecution } from "./NukeExecution";
 import { PortExecution } from "./PortExecution";
 import { SAMLauncherExecution } from "./SAMLauncherExecution";
+import {
+  AircraftCarrierExecution,
+  DestroyerExecution,
+  SubmarineExecution,
+} from "./SpecialNavalExecution";
 import { WarshipExecution } from "./WarshipExecution";
 
 /**
@@ -49,6 +59,8 @@ export function structureExecution(structure: Unit): Execution {
       return new CityExecution(structure);
     case UnitType.Factory:
       return new FactoryExecution(structure);
+    case UnitType.Airfield:
+      return new AirfieldExecution(structure);
     default:
       throw new Error(`${structure.type()} is not a structure`);
   }
@@ -216,12 +228,51 @@ export class ConstructionExecution implements Execution {
           new WarshipExecution({ owner: player, patrolTile: this.tile }),
         );
         break;
+      case UnitType.Submarine:
+        this.mg.addExecution(
+          new SubmarineExecution({ owner: player, patrolTile: this.tile }),
+        );
+        break;
+      case UnitType.Destroyer:
+        this.mg.addExecution(
+          new DestroyerExecution({ owner: player, patrolTile: this.tile }),
+        );
+        break;
+      case UnitType.AircraftCarrier:
+        this.mg.addExecution(
+          new AircraftCarrierExecution({
+            owner: player,
+            patrolTile: this.tile,
+          }),
+        );
+        break;
+      case UnitType.Fighter:
+        this.mg.addExecution(
+          new FighterExecution({ owner: player, patrolTile: this.tile }),
+        );
+        break;
+      case UnitType.Bomber:
+        this.mg.addExecution(
+          new BomberExecution({ owner: player, patrolTile: this.tile }),
+        );
+        break;
+      case UnitType.NavalMine:
+        // Retired path (rodada 28/12): mines are planted by
+        // destroyers via the plant_mine order, never built at a
+        // port. Refuse without charging gold; old snapshots with a
+        // pending mine construction restore and land here harmlessly,
+        // and already-laid mines keep their NavalMineExecution.
+        console.warn(
+          "NavalMine cannot be built at a port; order a destroyer to plant it",
+        );
+        break;
       case UnitType.Port:
       case UnitType.MissileSilo:
       case UnitType.DefensePost:
       case UnitType.SAMLauncher:
       case UnitType.City:
       case UnitType.Factory:
+      case UnitType.Airfield:
         this.mg.addExecution(structureExecution(this.structure!));
         break;
       default:
@@ -240,6 +291,7 @@ export class ConstructionExecution implements Execution {
       case UnitType.SAMLauncher:
       case UnitType.City:
       case UnitType.Factory:
+      case UnitType.Airfield:
         return true;
       default:
         return false;

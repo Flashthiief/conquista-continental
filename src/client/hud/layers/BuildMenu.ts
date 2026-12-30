@@ -14,6 +14,10 @@ import { customElement, state } from "lit/decorators.js";
 import { translateText } from "../../../client/Utils";
 import { Controller } from "../../Controller";
 import {
+  airfieldBuildBlock,
+  ownAirfieldSlots,
+} from "../../controllers/SpecialUnitCommands";
+import {
   CloseViewEvent,
   MouseDownEvent,
   ShowBuildMenuEvent,
@@ -27,6 +31,12 @@ import {
 import { UIState } from "../../UIState";
 import { GameView } from "../../view";
 const warshipIcon = assetUrl("images/BattleshipIconWhite.svg");
+const submarineIcon = assetUrl("images/SubmarineIconWhite.svg");
+const destroyerIcon = assetUrl("images/DestroyerIconWhite.svg");
+const aircraftCarrierIcon = assetUrl("images/AircraftCarrierIconWhite.svg");
+const airfieldIcon = assetUrl("images/AirfieldIconWhite.svg");
+const fighterIcon = assetUrl("images/FighterIconWhite.svg");
+const bomberIcon = assetUrl("images/BomberIconWhite.svg");
 const cityIcon = assetUrl("images/CityIconWhite.svg");
 const factoryIcon = assetUrl("images/FactoryIconWhite.svg");
 const goldCoinIcon = assetUrl("images/GoldCoinIcon.svg");
@@ -74,6 +84,48 @@ const buildTable: BuildItemDisplay[][] = [
       icon: warshipIcon,
       description: "build_menu.desc.warship",
       key: "unit_type.warship",
+      countable: true,
+    },
+    {
+      unitType: UnitType.Destroyer,
+      icon: destroyerIcon,
+      description: "build_menu.desc.destroyer",
+      key: "unit_type.destroyer",
+      countable: true,
+    },
+    {
+      unitType: UnitType.Submarine,
+      icon: submarineIcon,
+      description: "build_menu.desc.submarine",
+      key: "unit_type.submarine",
+      countable: true,
+    },
+    {
+      unitType: UnitType.AircraftCarrier,
+      icon: aircraftCarrierIcon,
+      description: "build_menu.desc.aircraft_carrier",
+      key: "unit_type.aircraft_carrier",
+      countable: true,
+    },
+    {
+      unitType: UnitType.Airfield,
+      icon: airfieldIcon,
+      description: "build_menu.desc.airfield",
+      key: "unit_type.airfield",
+      countable: true,
+    },
+    {
+      unitType: UnitType.Fighter,
+      icon: fighterIcon,
+      description: "build_menu.desc.fighter",
+      key: "unit_type.fighter",
+      countable: true,
+    },
+    {
+      unitType: UnitType.Bomber,
+      icon: bomberIcon,
+      description: "build_menu.desc.bomber",
+      key: "unit_type.bomber",
       countable: true,
     },
     {
@@ -170,36 +222,46 @@ export class BuildMenu extends LitElement implements Controller {
     }
     .build-menu {
       position: fixed;
-      top: 50%;
+      bottom: calc(14px / var(--hud-zoom, 1));
       left: 50%;
-      transform: translate(-50%, -50%);
+      transform: translateX(-50%);
       z-index: 9999;
-      background-color: #1e1e1e;
-      padding: 15px;
-      box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
-      border-radius: 10px;
+      background: linear-gradient(
+        180deg,
+        rgba(13, 32, 44, 0.92),
+        rgba(7, 19, 28, 0.94)
+      );
+      border: 1px solid rgba(45, 212, 191, 0.22);
+      padding: 10px 12px;
+      box-shadow:
+        0 14px 36px rgba(0, 0, 0, 0.55),
+        inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      border-radius: 16px;
+      backdrop-filter: blur(8px);
       display: flex;
       flex-direction: column;
       align-items: center;
-      max-width: calc(95vw / var(--hud-zoom, 1));
-      max-height: calc(95vh / var(--hud-zoom, 1));
-      overflow-y: auto;
+      max-width: calc(97vw / var(--hud-zoom, 1));
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: thin;
     }
     .build-description {
-      font-size: 0.6rem;
+      display: none;
     }
     .build-row {
       display: flex;
-      justify-content: center;
-      flex-wrap: wrap;
-      width: 100%;
+      justify-content: flex-start;
+      flex-wrap: nowrap;
+      width: max-content;
     }
     .build-button {
       position: relative;
-      width: 120px;
-      height: 140px;
-      border: 2px solid #444;
-      background-color: #2c2c2c;
+      flex: 0 0 auto;
+      width: 104px;
+      height: 116px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background-color: rgba(255, 255, 255, 0.05);
       color: white;
       border-radius: 12px;
       cursor: pointer;
@@ -211,22 +273,31 @@ export class BuildMenu extends LitElement implements Controller {
       flex-direction: column;
       justify-content: center;
       align-items: center;
-      margin: 8px;
-      padding: 10px;
-      gap: 5px;
+      margin: 4px;
+      padding: 8px 6px;
+      gap: 3px;
+    }
+    .build-button img {
+      width: 52px;
+      height: 52px;
+      object-fit: contain;
+      filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.45));
     }
     .build-button:not(:disabled):hover {
-      background-color: #3a3a3a;
-      transform: scale(1.05);
-      border-color: #666;
+      background-color: rgba(20, 184, 166, 0.16);
+      transform: translateY(-3px);
+      border-color: rgba(45, 212, 191, 0.7);
+      box-shadow:
+        0 0 0 1px rgba(45, 212, 191, 0.35),
+        0 8px 18px rgba(0, 0, 0, 0.4);
     }
     .build-button:not(:disabled):active {
-      background-color: #4a4a4a;
+      background-color: rgba(20, 184, 166, 0.22);
       transform: scale(0.95);
     }
     .build-button:disabled {
-      background-color: #1a1a1a;
-      border-color: #333;
+      background-color: rgba(255, 255, 255, 0.02);
+      border-color: rgba(255, 255, 255, 0.07);
       cursor: not-allowed;
       opacity: 0.7;
     }
@@ -241,13 +312,22 @@ export class BuildMenu extends LitElement implements Controller {
       margin-bottom: 5px;
     }
     .build-name {
-      font-size: 14px;
-      font-weight: bold;
-      margin-bottom: 5px;
+      font-size: 13px;
+      font-weight: 600;
       text-align: center;
+      line-height: 1.15;
     }
     .build-cost {
-      font-size: 14px;
+      font-size: 15px;
+      font-weight: 700;
+      color: #fbbf24;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .build-cost img {
+      width: 15px;
+      height: 15px;
     }
     .hidden {
       display: none !important;
@@ -256,7 +336,7 @@ export class BuildMenu extends LitElement implements Controller {
       position: absolute;
       top: -10px;
       right: -10px;
-      background-color: #2c2c2c;
+      background-color: #0b1622;
       color: white;
       padding: 2px 10px;
       border-radius: 10000px;
@@ -267,18 +347,18 @@ export class BuildMenu extends LitElement implements Controller {
       display: flex;
       justify-content: center;
       align-content: center;
-      border: 1px solid #444;
+      border: 1px solid rgba(255, 255, 255, 0.14);
     }
     .build-button:not(:disabled):hover > .build-count-chip {
-      background-color: #3a3a3a;
-      border-color: #666;
+      background-color: rgba(20, 184, 166, 0.18);
+      border-color: rgba(45, 212, 191, 0.55);
     }
     .build-button:not(:disabled):active > .build-count-chip {
-      background-color: #4a4a4a;
+      background-color: rgba(20, 184, 166, 0.26);
     }
     .build-button:disabled > .build-count-chip {
-      background-color: #1a1a1a;
-      border-color: #333;
+      background-color: #0b1622;
+      border-color: rgba(255, 255, 255, 0.07);
       cursor: not-allowed;
     }
     .build-count {
@@ -288,16 +368,19 @@ export class BuildMenu extends LitElement implements Controller {
 
     @media (max-width: 768px) {
       .build-menu {
-        padding: 10px;
-        max-height: calc(80vh / var(--hud-zoom, 1));
-        width: calc(80vw / var(--hud-zoom, 1));
+        padding: 8px;
+        bottom: calc(8px / var(--hud-zoom, 1));
       }
       .build-button {
-        width: 140px;
-        height: 120px;
-        margin: 4px;
+        width: 88px;
+        height: 104px;
+        margin: 3px;
         padding: 6px;
-        gap: 5px;
+        gap: 3px;
+      }
+      .build-button img {
+        width: 42px;
+        height: 42px;
       }
       .build-icon {
         font-size: 28px;
@@ -320,13 +403,12 @@ export class BuildMenu extends LitElement implements Controller {
 
     @media (max-width: 480px) {
       .build-menu {
-        padding: 8px;
-        max-height: calc(70vh / var(--hud-zoom, 1));
+        padding: 6px;
       }
       .build-button {
-        width: calc(50% - 6px);
-        height: 100px;
-        margin: 3px;
+        width: 76px;
+        height: 96px;
+        margin: 2px;
         padding: 4px;
         border-width: 1px;
       }
@@ -348,12 +430,12 @@ export class BuildMenu extends LitElement implements Controller {
         padding: 0 3px;
       }
       .build-button img {
-        width: 24px;
-        height: 24px;
+        width: 36px;
+        height: 36px;
       }
       .build-cost img {
-        width: 10px;
-        height: 10px;
+        width: 12px;
+        height: 12px;
       }
     }
   `;
@@ -409,6 +491,45 @@ export class BuildMenu extends LitElement implements Controller {
     this.hideMenu();
   }
 
+  /**
+   * Why a build button is disabled. Special ships also refuse river
+   * ports (too big for rivers, sea port only) and land aircraft need
+   * an airfield with a free slot — neither is a money problem, so
+   * say so instead of the generic not-enough-money title. The
+   * airfield reason wins over gold: more gold would not help.
+   */
+  private disabledReason(
+    item: BuildItemDisplay,
+    buildableUnit: BuildableUnit,
+    enabled: boolean,
+  ): string {
+    if (enabled) return "";
+    if (
+      item.unitType === UnitType.Fighter ||
+      item.unitType === UnitType.Bomber
+    ) {
+      const block = airfieldBuildBlock(ownAirfieldSlots(this.game?.myPlayer()));
+      if (block === "no_airfield") {
+        return translateText("build_menu.aircraft_needs_airfield");
+      }
+      if (block === "airfield_full") {
+        return translateText("build_menu.airfield_full");
+      }
+    }
+    const gold = this.game?.myPlayer()?.gold?.() ?? 0n;
+    if (gold < buildableUnit.cost) {
+      return translateText("build_menu.not_enough_money");
+    }
+    if (
+      item.unitType === UnitType.Submarine ||
+      item.unitType === UnitType.Destroyer ||
+      item.unitType === UnitType.AircraftCarrier
+    ) {
+      return translateText("build_menu.special_needs_sea_port");
+    }
+    return translateText("build_menu.not_enough_money");
+  }
+
   render() {
     return html`
       <div
@@ -434,15 +555,17 @@ export class BuildMenu extends LitElement implements Controller {
                     ?disabled=${!enabled}
                     title=${
                       !enabled
-                        ? translateText("build_menu.not_enough_money")
-                        : ""
+                        ? this.disabledReason(item, buildableUnit, enabled)
+                        : item.description
+                          ? translateText(item.description)
+                          : ""
                     }
                   >
                     <img
                       src=${item.icon}
                       alt="${item.unitType}"
-                      width="40"
-                      height="40"
+                      width="52"
+                      height="52"
                     />
                     <span class="build-name">
                       ${item.key && translateText(item.key)}

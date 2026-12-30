@@ -30,13 +30,14 @@ import { BuildMenu } from "./layers/BuildMenu";
 import { ChatDisplay } from "./layers/ChatDisplay";
 import { ChatModal } from "./layers/ChatModal";
 import { ControlPanel } from "./layers/ControlPanel";
+import { DiplomacyPanel } from "./layers/DiplomacyPanel";
 import { EmojiTable } from "./layers/EmojiTable";
 import { EventsDisplay } from "./layers/EventsDisplay";
 import { GameLeftSidebar } from "./layers/GameLeftSidebar";
 import { GameRightSidebar } from "./layers/GameRightSidebar";
+import { GeneralCard } from "./layers/GeneralCard";
 import { HeadsUpMessage } from "./layers/HeadsUpMessage";
 import { ImmunityTimer } from "./layers/ImmunityTimer";
-import { InGamePromo } from "./layers/InGamePromo";
 import { MainRadialMenu } from "./layers/MainRadialMenu";
 import { MultiTabModal } from "./layers/MultiTabModal";
 import { NewLobbyPrompt } from "./layers/NewLobbyPrompt";
@@ -234,6 +235,24 @@ export function createRenderer(
   unitDisplay.eventBus = eventBus;
   unitDisplay.uiState = uiState;
 
+  const diplomacyPanel = document.querySelector(
+    "diplomacy-panel",
+  ) as DiplomacyPanel;
+  if (!(diplomacyPanel instanceof DiplomacyPanel)) {
+    console.error("diplomacy panel not found");
+  } else {
+    diplomacyPanel.game = game;
+    diplomacyPanel.eventBus = eventBus;
+  }
+
+  const generalCard = document.querySelector("general-card") as GeneralCard;
+  if (!(generalCard instanceof GeneralCard)) {
+    console.error("general card not found");
+  } else {
+    generalCard.game = game;
+    generalCard.eventBus = eventBus;
+  }
+
   const playerPanel = document.querySelector("player-panel") as PlayerPanel;
   if (!(playerPanel instanceof PlayerPanel)) {
     console.error("player panel not found");
@@ -302,12 +321,6 @@ export function createRenderer(
   immunityTimer.game = game;
   immunityTimer.eventBus = eventBus;
 
-  const inGamePromo = document.querySelector("in-game-promo") as InGamePromo;
-  if (!(inGamePromo instanceof InGamePromo)) {
-    console.error("in-game promo not found");
-  }
-  inGamePromo.game = game;
-
   const tutorialPanel = document.querySelector(
     "tutorial-panel",
   ) as TutorialPanel;
@@ -318,7 +331,6 @@ export function createRenderer(
   tutorialPanel.eventBus = eventBus;
   tutorialPanel.userSettings = userSettings;
   tutorialPanel.uiState = uiState;
-  inGamePromo.tutorialPanel = tutorialPanel;
 
   const onboardingOverlay = document.querySelector(
     "onboarding-overlay",
@@ -332,7 +344,13 @@ export function createRenderer(
   onboardingOverlay.uiState = uiState;
 
   const layers: Controller[] = [
-    new WarshipSelectionController(game, eventBus, transformHandler, view),
+    new WarshipSelectionController(
+      game,
+      eventBus,
+      transformHandler,
+      view,
+      uiState,
+    ),
     new BuildPreviewController(
       game,
       eventBus,
@@ -376,12 +394,11 @@ export function createRenderer(
     replayPanel,
     settingsModal,
     playerPanel,
+    ...(diplomacyPanel instanceof DiplomacyPanel ? [diplomacyPanel] : []),
+    ...(generalCard instanceof GeneralCard ? [generalCard] : []),
     headsUpMessage,
     multiTabModal,
-    // Before inGamePromo: the panel decides on its first tick whether it's
-    // up, and the promo keeps its ad away while it is.
     tutorialPanel,
-    inGamePromo,
     onboardingOverlay,
     alertFrame,
     performanceOverlay,
@@ -405,9 +422,10 @@ export function createRenderer(
     replayPanel,
     settingsModal,
     playerPanel,
+    ...(diplomacyPanel instanceof DiplomacyPanel ? [diplomacyPanel] : []),
+    ...(generalCard instanceof GeneralCard ? [generalCard] : []),
     headsUpMessage,
     multiTabModal,
-    inGamePromo,
     tutorialPanel,
     onboardingOverlay,
     alertFrame,

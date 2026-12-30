@@ -41,6 +41,7 @@ import type {
   UnitState,
 } from "../types/Renderer";
 import {
+  UT_AIRFIELD,
   UT_ATOM_BOMB,
   UT_CITY,
   UT_DEFENSE_POST,
@@ -117,6 +118,7 @@ const ALL_STRUCTURE_TYPES = [
   UT_DEFENSE_POST,
   UT_SAM_LAUNCHER,
   UT_MISSILE_SILO,
+  UT_AIRFIELD,
 ];
 
 const ALL_MOBILE_UNIT_TYPES = [

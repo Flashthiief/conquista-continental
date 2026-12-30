@@ -49,6 +49,16 @@ import { Executor } from "./execution/ExecutionManager";
 import { PlayerExecution } from "./execution/PlayerExecution";
 import { RecomputeRailClusterExecution } from "./execution/RecomputeRailClusterExecution";
 import { SpawnTimerExecution } from "./execution/SpawnTimerExecution";
+import {
+  BomberExecution,
+  FighterExecution,
+} from "./execution/AirForceExecution";
+import {
+  AircraftCarrierExecution,
+  DestroyerExecution,
+  NavalMineExecution,
+  SubmarineExecution,
+} from "./execution/SpecialNavalExecution";
 import { WarshipExecution } from "./execution/WarshipExecution";
 import { WinCheckExecution } from "./execution/WinCheckExecution";
 import { Game, Player } from "./game/Game";
@@ -452,8 +462,21 @@ export class GameRunner {
       // as a structure stands on its nation's land.
       if (spawnTile === undefined) {
         player.removeAllAlliances();
-        for (const warship of player.units(UnitType.Warship)) {
+        for (const warship of player.units(
+          UnitType.Warship,
+          UnitType.Submarine,
+          UnitType.Destroyer,
+        )) {
           warship.delete(false);
+        }
+        for (const unit of player.units([
+          UnitType.AircraftCarrier,
+          UnitType.NavalMine,
+          UnitType.CarrierPlane,
+          UnitType.Fighter,
+          UnitType.Bomber,
+        ])) {
+          unit.delete(false);
         }
         continue;
       }
@@ -468,6 +491,24 @@ export class GameRunner {
     // tile.
     for (const warship of this.game.units(UnitType.Warship)) {
       this.game.addExecution(new WarshipExecution(warship));
+    }
+    for (const sub of this.game.units(UnitType.Submarine)) {
+      this.game.addExecution(new SubmarineExecution(sub));
+    }
+    for (const destroyer of this.game.units(UnitType.Destroyer)) {
+      this.game.addExecution(new DestroyerExecution(destroyer));
+    }
+    for (const carrier of this.game.units(UnitType.AircraftCarrier)) {
+      this.game.addExecution(new AircraftCarrierExecution(carrier));
+    }
+    for (const mine of this.game.units(UnitType.NavalMine)) {
+      this.game.addExecution(new NavalMineExecution(mine));
+    }
+    for (const fighter of this.game.units(UnitType.Fighter)) {
+      this.game.addExecution(new FighterExecution(fighter));
+    }
+    for (const bomber of this.game.units(UnitType.Bomber)) {
+      this.game.addExecution(new BomberExecution(bomber));
     }
     this.game.endSpawnPhase();
   }

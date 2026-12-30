@@ -13,8 +13,10 @@ import {
   snapshotType,
   zBytes,
   zInt,
+  zRef,
   zTiles,
   zU16Array,
+  zU32Array,
 } from "@openfront/engine-lib/snapshot/SnapshotType";
 import { z } from "zod";
 import {
@@ -118,16 +120,25 @@ export class WaterManager {
         this.miniMap.waterVersion() > 0
           ? (this._miniWaterCC?.snapshot() ?? null)
           : null,
+      // While the graph is dirty (up to WATER_GRAPH_REBUILD_INTERVAL
+      // ticks after a water nuke) the live game still routes on the
+      // stale graph built before the new water, path cache included.
+      // Rebuilding it from the restored minimap would route restored
+      // ships through the crater the live game cannot see yet, so the
+      // stale graph itself is stored. Once clean, the graph is a pure
+      // function of the minimap and a rebuild reproduces it.
+      graph:
+        this._waterGraphDirty && this._miniWaterGraph !== null
+          ? this._miniWaterGraph.snapshotState()
+          : null,
     };
   }
 
   /**
    * Applies a snapshot to a manager just constructed on the restored maps.
    *
-   * The water graph is rebuilt from the restored components rather than
-   * stored. While the graph is dirty (up to WATER_GRAPH_REBUILD_INTERVAL
-   * ticks after a water nuke) the live game still routes on the stale graph,
-   * which a restore cannot reproduce.
+   * A stored (dirty) graph is restored as-is; otherwise the graph is
+   * rebuilt from the restored components.
    */
   restoreSnapshot(s: WaterManagerState): void {
     this._waterGraphVersion = s.waterGraphVersion;
@@ -142,6 +153,16 @@ export class WaterManager {
     this._dirtyMiniTiles = new Set(s.dirtyMiniTiles);
     if (s.components !== null && this._miniWaterCC !== null) {
       this._miniWaterCC.restoreSnapshot(s.components);
+    }
+    if (s.graph !== null && this._miniWaterGraph !== null) {
+      this._miniWaterGraph = AbstractGraph.fromSnapshotState(
+        s.graph,
+        this.miniMap.width(),
+        this.miniMap.height(),
+        this._miniWaterCC,
+      );
+      this._miniWaterHPA?.setGraph(this._miniWaterGraph);
+    } else if (s.components !== null && this._miniWaterCC !== null) {
       this._miniWaterGraph = new AbstractGraphBuilder(
         this.miniMap,
         AbstractGraphBuilder.CLUSTER_SIZE,
@@ -1196,7 +1217,12 @@ function touchesImpassable(
 
 export const WaterManagerSnapshot = snapshotType({
   name: "WaterManager",
-  version: 1,
+  version: 2,
+  migrations: {
+    // v1 rebuilt the water graph on restore even while it was dirty,
+    // so restored ships routed on fresher water than the live game.
+    1: (d) => ({ ...d, graph: null }),
+  },
   schema: z.object({
     waterGraphVersion: zInt(),
     waterGraphDirty: z.boolean(),
@@ -1211,6 +1237,18 @@ export const WaterManagerSnapshot = snapshotType({
         parents: z.array(zInt()),
         maxId: zInt(),
         landMarker: zInt(),
+      })
+      .nullable(),
+    // The stale water graph, stored only while it is dirty (see
+    // snapshot()). Node/edge/cluster shapes are validated against the
+    // minimap in AbstractGraph.fromSnapshotState.
+    graph: z
+      .object({
+        nodeTiles: zTiles(),
+        nodeComponents: zU32Array(),
+        edges: zU32Array(),
+        clusters: z.array(z.array(zRef())),
+        pathCache: z.array(z.object({ index: zRef(), path: zTiles() })),
       })
       .nullable(),
   }),

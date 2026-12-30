@@ -1,5 +1,6 @@
 import { TileRef } from "@openfront/engine-api/game/GameMap";
 import {
+  airfieldUpgradeCost,
   AllianceInfo,
   AllPlayers,
   BuildableUnit,
@@ -10,6 +11,7 @@ import {
   GameType,
   Gold,
   MAX_UPGRADE_AMOUNT,
+  MessageType,
   PlayerBuildable,
   PlayerBuildableUnitType,
   PlayerID,
@@ -29,7 +31,16 @@ import {
   ATTACK_DELTA_OUTGOING,
   AttackUpdate,
   GameUpdateType,
+  GeneralClass,
+  GeneralTalent,
+  GeneralView,
+  NationPersonality,
+  PeaceProposalView,
   PlayerUpdate,
+  TreatyProposalView,
+  TreatyView,
+  UltimatumView,
+  WarView,
 } from "@openfront/engine-api/game/GameUpdates";
 import { ReadonlyTileSet } from "@openfront/engine-api/game/ReadViews";
 import { ClientID } from "@openfront/engine-api/Schemas";
@@ -43,6 +54,23 @@ import {
   spawnImmunityBlocksAttack,
 } from "@openfront/engine-lib/game/SpawnImmunity";
 import { TileSet } from "@openfront/engine-lib/game/TileSet";
+import {
+  botTalentChoice,
+  GENERAL_AUTO_PICK_TICKS,
+  GENERAL_XP_AWARDS,
+  GENERAL_XP_SOURCE_CAPS,
+  GENERAL_XP_THRESHOLDS,
+  GeneralEffects,
+  generalClassForBehavior,
+  generalClassForPersonality,
+  generalEffects,
+  generalTalentForBehavior,
+  generalLevelForXp,
+  GeneralXpSource,
+  NO_GENERAL_EFFECTS,
+  talentOffersForLevel,
+} from "@openfront/engine-lib/General";
+import { personalityFor } from "@openfront/engine-lib/Personality";
 import { PseudoRandom } from "@openfront/engine-lib/PseudoRandom";
 import {
   snapshotType,
@@ -63,6 +91,7 @@ import {
   within,
 } from "@openfront/engine-lib/Util";
 import { z } from "zod";
+import { isSeaPort } from "../execution/SeaNavigation";
 import {
   newPlayerInfo,
   playerInfoData,
@@ -73,6 +102,7 @@ import type {
   SnapshotReader,
   SnapshotWriter,
 } from "../snapshot/SnapshotContext";
+import { airfieldHasSlot } from "./AirLevel";
 import { AttackImpl } from "./AttackImpl";
 import {
   Alliance,
@@ -123,6 +153,11 @@ const EMPTY_NUMBER_ARRAY: number[] = [];
 const EMPTY_STRING_ARRAY: string[] = [];
 const EMPTY_ATTACK_UPDATES: AttackUpdate[] = [];
 const EMPTY_ALLIANCE_VIEWS: AllianceView[] = [];
+const EMPTY_WAR_VIEWS: WarView[] = [];
+const EMPTY_PEACE_VIEWS: PeaceProposalView[] = [];
+const EMPTY_TREATY_VIEWS: TreatyView[] = [];
+const EMPTY_TREATY_PROPOSAL_VIEWS: TreatyProposalView[] = [];
+const EMPTY_ULTIMATUM_VIEWS: UltimatumView[] = [];
 const EMPTY_EMOJIS: EmojiMessage[] = [];
 const EMPTY_EMBARGOES = new Set<string>();
 // Reusable buffers for hot loops. The simulation is single-threaded and these
@@ -137,6 +172,11 @@ Object.freeze(EMPTY_NUMBER_ARRAY);
 Object.freeze(EMPTY_STRING_ARRAY);
 Object.freeze(EMPTY_ATTACK_UPDATES);
 Object.freeze(EMPTY_ALLIANCE_VIEWS);
+Object.freeze(EMPTY_WAR_VIEWS);
+Object.freeze(EMPTY_PEACE_VIEWS);
+Object.freeze(EMPTY_TREATY_VIEWS);
+Object.freeze(EMPTY_TREATY_PROPOSAL_VIEWS);
+Object.freeze(EMPTY_ULTIMATUM_VIEWS);
 Object.freeze(EMPTY_EMOJIS);
 
 export class PlayerImpl implements Player {
@@ -163,6 +203,29 @@ export class PlayerImpl implements Player {
   /** Tick territory rot last took land from this player (-1 = never). */
   private rottedAtTick = -1;
   private _betrayalCount: number = 0;
+  /** Extra reputation penalty beyond betrayals (e.g. breaking an alliance
+   *  with a traitor/disconnected ally, which does not mark traitor). */
+  private _reputationPenalty: number = 0;
+
+  // General (fatia 4). Nations start with the class their personality
+  // implies; humans pick once from the HUD card (null until then);
+  // tribes never have one. XP is capped per source (see General.ts).
+  private _generalClass: GeneralClass | null = null;
+  private _generalXp: number = 0;
+  private _generalTalents: GeneralTalent[] = [];
+  private _generalXpBySource: Record<GeneralXpSource, number> = {
+    expansion: 0,
+    construction: 0,
+    trade: 0,
+    diplomacy: 0,
+    war: 0,
+  };
+  /** Tiles conquered toward the next expansion XP (GameImpl.conquer). */
+  public _generalTileCounter: number = 0;
+  /** Deadline tick for the pending human class/talent auto-pick. */
+  private _generalAutoPickAtTick: number | null = null;
+  private _generalViewCache: GeneralView | null | undefined = undefined;
+  private _generalEffectsCache: GeneralEffects | undefined = undefined;
 
   private embargoes = new Map<PlayerID, Embargo>();
 
@@ -224,6 +287,11 @@ export class PlayerImpl implements Player {
     private _team: Team | null,
   ) {
     this._troops = toInt(startTroops);
+    if (playerInfo.playerType === PlayerType.Nation) {
+      this._generalClass = generalClassForPersonality(
+        personalityFor(playerInfo.name, playerInfo.id),
+      );
+    }
     this._gold = mg.config().startingGold(playerInfo);
     this._pseudo_random = new PseudoRandom(simpleHash(this.playerInfo.id));
   }
@@ -380,6 +448,79 @@ export class PlayerImpl implements Player {
       }
     }
 
+    // Strong diplomacy: wars and pending peace offers, for the panel.
+    let warViews = EMPTY_WAR_VIEWS;
+    let peaceViews = EMPTY_PEACE_VIEWS;
+    let treatyViews = EMPTY_TREATY_VIEWS;
+    let treatyProposalViews = EMPTY_TREATY_PROPOSAL_VIEWS;
+    let ultimatumViews = EMPTY_ULTIMATUM_VIEWS;
+    let diplomaticEmbargoViews: number[] = EMPTY_NUMBER_ARRAY;
+    if (this.mg.config().strongDiplomacy()) {
+      const wars = this.mg.warsOf(this);
+      if (wars.length > 0) {
+        warViews = wars.map(
+          ({ other, war }) =>
+            ({
+              other: other.smallID(),
+              declarer: war.declarerSmallID,
+              declaredAt: war.declaredAt,
+              activeAt: war.activeAt,
+            }) satisfies WarView,
+        );
+        const proposals: PeaceProposalView[] = [];
+        for (const { other } of wars) {
+          const proposal = this.mg.peaceProposal(this, other);
+          if (proposal !== null) {
+            proposals.push({
+              other: other.smallID(),
+              outgoing: proposal.proposerSmallID === this.smallID(),
+              proposedAt: proposal.proposedAt,
+              expiresAt: proposal.expiresAt,
+            });
+          }
+        }
+        if (proposals.length > 0) peaceViews = proposals;
+      }
+      const treaties = this.mg.treatiesOf(this);
+      if (treaties.length > 0) {
+        treatyViews = treaties.map(
+          ({ other, treaty }) =>
+            ({
+              other: other.smallID(),
+              startedAt: treaty.startedAt,
+              expiresAt: treaty.expiresAt,
+            }) satisfies TreatyView,
+        );
+      }
+      // Pending treaty offers both ways (incoming need an answer in
+      // the panel; outgoing show as waiting).
+      const treatyProposals: TreatyProposalView[] = this.mg
+        .treatyProposalsOf(this)
+        .map(({ other, proposal }) => ({
+          other: other.smallID(),
+          outgoing: proposal.proposerSmallID === this.smallID(),
+          proposedAt: proposal.proposedAt,
+          expiresAt: proposal.expiresAt,
+        }));
+      if (treatyProposals.length > 0) treatyProposalViews = treatyProposals;
+      const ultimatums: UltimatumView[] = this.mg
+        .ultimatumsOf(this)
+        .map(({ other, ultimatum }) => ({
+          other: other.smallID(),
+          outgoing: ultimatum.issuerSmallID === this.smallID(),
+          demandGold: Number(ultimatum.demandGold),
+          issuedAt: ultimatum.issuedAt,
+          expiresAt: ultimatum.expiresAt,
+        }));
+      if (ultimatums.length > 0) ultimatumViews = ultimatums;
+      const diplomaticEmbargoes = this.mg
+        .diplomaticEmbargoesOf(this)
+        .map((other) => other.smallID());
+      if (diplomaticEmbargoes.length > 0) {
+        diplomaticEmbargoViews = diplomaticEmbargoes;
+      }
+    }
+
     // OFM live standings: elimination info is stored on the player's stats
     // (set live in the sim via mg.stats()), surfaced here so it rides the live
     // PlayerUpdate every tick rather than only appearing in the game-end record.
@@ -423,6 +564,16 @@ export class PlayerImpl implements Player {
       hasSpawned: this.hasSpawned(),
       spawnTile: this._spawnTile,
       betrayals: this._betrayalCount,
+      reputation: this.reputation(),
+      betrayalExposedUntil: this.mg.betrayalExposedUntil(this),
+      wars: warViews,
+      peaceProposals: peaceViews,
+      personality: this.personality() ?? undefined,
+      treaties: treatyViews,
+      treatyProposals: treatyProposalViews,
+      ultimatums: ultimatumViews,
+      diplomaticEmbargoes: diplomaticEmbargoViews,
+      general: this.general() ?? undefined,
       lastDeleteUnitTick: this.lastDeleteUnitTick,
       isLobbyCreator: this.isLobbyCreator(),
       playable: this._playable,
@@ -747,6 +898,9 @@ export class PlayerImpl implements Player {
   }
   setPlayerInfo(info: PlayerInfo): void {
     this.playerInfo = info;
+    // Type/name can change (takeover, human->nation): the resolved
+    // general class may change with it.
+    this.invalidateGeneralCaches();
   }
 
   isLobbyCreator(): boolean {
@@ -954,6 +1108,212 @@ export class PlayerImpl implements Player {
 
   betrayals(): number {
     return this._betrayalCount;
+  }
+
+  /**
+   * Public reputation, 0-100. Starts at 100; each betrayal (breaking an
+   * alliance / surprise-attacking an ally) costs 25, plus any extra
+   * penalties. Visible to everyone; the nation AI will price it into
+   * treaty decisions in a later slice.
+   */
+  reputation(): number {
+    return Math.max(
+      0,
+      100 - 25 * this._betrayalCount - this._reputationPenalty,
+    );
+  }
+
+  addReputationPenalty(points: number): void {
+    this._reputationPenalty += points;
+  }
+
+  personality(): NationPersonality | null {
+    if (this.type() !== PlayerType.Nation) return null;
+    return personalityFor(this.name(), this.id());
+  }
+
+  /** Stored class, or the personality-derived one for nations. */
+  private resolvedGeneralClass(): GeneralClass | null {
+    if (this._generalClass !== null) return this._generalClass;
+    const personality = this.personality();
+    return personality === null
+      ? null
+      : generalClassForPersonality(personality);
+  }
+
+  private hasGeneral(): boolean {
+    return (
+      this.mg.config().generalEnabled() &&
+      (this.type() === PlayerType.Human || this.type() === PlayerType.Nation)
+    );
+  }
+
+  general(): GeneralView | null {
+    if (!this.hasGeneral()) return null;
+    if (this._generalViewCache !== undefined) return this._generalViewCache;
+    const level = generalLevelForXp(this._generalXp);
+    const pending = Math.max(0, level - 1 - this._generalTalents.length);
+    this._generalViewCache = {
+      generalClass: this.resolvedGeneralClass(),
+      level,
+      xp: this._generalXp,
+      xpForLevel: GENERAL_XP_THRESHOLDS[level - 1],
+      xpForNextLevel:
+        level < GENERAL_XP_THRESHOLDS.length
+          ? GENERAL_XP_THRESHOLDS[level]
+          : null,
+      talents: [...this._generalTalents],
+      pendingTalentChoices: pending,
+      talentOffers:
+        pending > 0
+          ? talentOffersForLevel(this._generalTalents.length + 2)
+          : [],
+      autoPickAtTick:
+        this.type() === PlayerType.Human &&
+        (this._generalClass === null || pending > 0)
+          ? this._generalAutoPickAtTick
+          : null,
+    };
+    return this._generalViewCache;
+  }
+
+  generalEffects(): GeneralEffects {
+    if (!this.hasGeneral()) return NO_GENERAL_EFFECTS;
+    this._generalEffectsCache ??= generalEffects(
+      this.resolvedGeneralClass(),
+      this._generalTalents,
+    );
+    return this._generalEffectsCache;
+  }
+
+  private invalidateGeneralCaches(): void {
+    this._generalViewCache = undefined;
+    this._generalEffectsCache = undefined;
+  }
+
+  awardGeneralXp(amount: number, source: GeneralXpSource): void {
+    if (!this.hasGeneral() || amount <= 0) return;
+    const remaining =
+      GENERAL_XP_SOURCE_CAPS[source] - this._generalXpBySource[source];
+    if (remaining <= 0) return;
+    const granted = Math.min(amount, remaining);
+    const levelBefore = generalLevelForXp(this._generalXp);
+    this._generalXpBySource[source] += granted;
+    this._generalXp += granted;
+    this.invalidateGeneralCaches();
+    const levelAfter = generalLevelForXp(this._generalXp);
+    if (levelAfter > levelBefore) {
+      if (this.type() === PlayerType.Nation) {
+        this.autoPickGeneralTalents();
+      } else if (this.type() === PlayerType.Human) {
+        this.mg.displayMessage(
+          "events_display.general_level_up",
+          MessageType.GENERAL_LEVEL_UP,
+          this.id(),
+          undefined,
+          { level: levelAfter },
+        );
+      }
+    }
+  }
+
+  chooseGeneralClass(generalClass: GeneralClass): boolean {
+    if (!this.hasGeneral() || this.type() !== PlayerType.Human) return false;
+    if (this._generalClass !== null) return false;
+    this._generalClass = generalClass;
+    this._generalAutoPickAtTick = null;
+    this.invalidateGeneralCaches();
+    return true;
+  }
+
+  chooseGeneralTalent(talent: GeneralTalent): boolean {
+    const view = this.general();
+    if (view === null || view.pendingTalentChoices <= 0) return false;
+    if (!view.talentOffers.includes(talent)) return false;
+    this._generalTalents.push(talent);
+    this._generalAutoPickAtTick = null;
+    this.invalidateGeneralCaches();
+    return true;
+  }
+
+  autoPickGeneralTalents(): void {
+    if (this.type() !== PlayerType.Nation) return;
+    const personality = this.personality();
+    if (personality === null) return;
+    let view = this.general();
+    while (view !== null && view.pendingTalentChoices > 0) {
+      const pick = botTalentChoice(
+        personality,
+        view.generalClass,
+        view.talentOffers,
+        view.talents,
+        `${this.name()}:${this.id()}`,
+      );
+      if (!this.chooseGeneralTalent(pick)) return;
+      view = this.general();
+    }
+  }
+
+  /**
+   * Human auto-pick (Matheus 2026-12-29): if the player does not
+   * click a class/talent within GENERAL_AUTO_PICK_TICKS (60s) of
+   * it becoming pending, the game chooses by their behaviour —
+   * expansion/war XP -> military, trade/construction -> economy,
+   * diplomacy XP/bonds or quiet -> diplomacy. Clicking first
+   * always wins (manual picks clear the deadline). One choice per
+   * deadline; the next pending choice gets a fresh 60s.
+   */
+  tickGeneralAutoPick(): void {
+    if (!this.hasGeneral() || this.type() !== PlayerType.Human) return;
+    if (!this.isAlive() || !this.hasSpawned()) return;
+    const view = this.general();
+    if (view === null) return;
+    const pending = view.generalClass === null || view.pendingTalentChoices > 0;
+    if (!pending) {
+      if (this._generalAutoPickAtTick !== null) {
+        this._generalAutoPickAtTick = null;
+        this.invalidateGeneralCaches();
+      }
+      return;
+    }
+    const now = this.mg.ticks();
+    if (this._generalAutoPickAtTick === null) {
+      this._generalAutoPickAtTick = now + GENERAL_AUTO_PICK_TICKS;
+      this.invalidateGeneralCaches();
+      return;
+    }
+    if (now < this._generalAutoPickAtTick) return;
+    const behavior = {
+      ...this._generalXpBySource,
+      diplomaticBonds:
+        this.alliances().length + this.mg.treatiesOf(this).length,
+    };
+    if (view.generalClass === null) {
+      const pick = generalClassForBehavior(behavior);
+      this._generalAutoPickAtTick = null;
+      if (this.chooseGeneralClass(pick)) {
+        this.mg.displayMessage(
+          "events_display.general_auto_pick_class",
+          MessageType.GENERAL_LEVEL_UP,
+          this.id(),
+          undefined,
+          { choice: `general_panel.class_${pick}` },
+        );
+      }
+    } else {
+      const pick = generalTalentForBehavior(behavior, view.talentOffers);
+      this._generalAutoPickAtTick = null;
+      if (this.chooseGeneralTalent(pick)) {
+        this.mg.displayMessage(
+          "events_display.general_auto_pick_talent",
+          MessageType.GENERAL_LEVEL_UP,
+          this.id(),
+          undefined,
+          { choice: `general_panel.talent_${pick}` },
+        );
+      }
+    }
+    this.invalidateGeneralCaches();
   }
 
   createAllianceRequest(recipient: Player): AllianceRequest | null {
@@ -1455,6 +1815,9 @@ export class PlayerImpl implements Player {
     this._units.push(b);
     this._myUnitsVersion++;
     this.recordUnitConstructed(type);
+    if (!free && Structures.has(type)) {
+      this.awardGeneralXp(GENERAL_XP_AWARDS.structureBuilt, "construction");
+    }
     this.removeGold(cost);
     this.removeTroops("troops" in params ? (params.troops ?? 0) : 0);
     this.mg.addUpdate(b.toUpdate());
@@ -1527,6 +1890,14 @@ export class PlayerImpl implements Player {
     if (!this.canUpgradeUnitType(unit.type())) {
       return false;
     }
+    // Airfield upgrades price by level (2026-12-29), dearer than
+    // the build curve at high levels: check the real cost.
+    if (
+      unit.type() === UnitType.Airfield &&
+      this._gold < airfieldUpgradeCost(unit.level())
+    ) {
+      return false;
+    }
     if (!this.canBuildUnitType(unit.type())) {
       return false;
     }
@@ -1537,10 +1908,14 @@ export class PlayerImpl implements Player {
   }
 
   upgradeUnit(unit: Unit) {
-    const cost = this.mg.unitInfo(unit.type()).cost(this.mg, this);
+    const cost =
+      unit.type() === UnitType.Airfield
+        ? airfieldUpgradeCost(unit.level())
+        : this.mg.unitInfo(unit.type()).cost(this.mg, this);
     this.removeGold(cost);
     unit.increaseLevel();
     this.recordUnitConstructed(unit.type());
+    this.awardGeneralXp(GENERAL_XP_AWARDS.structureUpgraded, "construction");
   }
 
   public buildableUnits(
@@ -1593,8 +1968,16 @@ export class PlayerImpl implements Player {
       if (canUpgrade !== false) {
         upgradeCosts = new Array<Gold>(MAX_UPGRADE_AMOUNT);
         let total = 0n;
+        const existing =
+          u === UnitType.Airfield
+            ? this.findExistingUnitToUpgrade(u, tile as TileRef)
+            : false;
         for (let n = 0; n < MAX_UPGRADE_AMOUNT; n++) {
-          total += config.unitInfo(u).cost(mg, this, n);
+          // Airfield: each level dearer (airfieldUpgradeCost).
+          total +=
+            existing !== false
+              ? airfieldUpgradeCost(existing.level() + n)
+              : config.unitInfo(u).cost(mg, this, n);
           upgradeCosts[n] = total;
         }
       }
@@ -1650,6 +2033,20 @@ export class PlayerImpl implements Player {
         return this.portSpawn(targetTile, validTiles);
       case UnitType.Warship:
         return this.warshipSpawn(targetTile);
+      case UnitType.Submarine:
+      case UnitType.Destroyer:
+      case UnitType.AircraftCarrier:
+        return this.specialShipSpawn(targetTile);
+      case UnitType.NavalMine:
+        // Mines are planted by destroyers only (plant_mine order),
+        // never built at a port (rodada 28/12).
+        return false;
+      case UnitType.CarrierPlane:
+        // Launched by a carrier, never built directly.
+        return false;
+      case UnitType.Fighter:
+      case UnitType.Bomber:
+        return this.aircraftSpawn(targetTile);
       case UnitType.Shell:
       case UnitType.SAMMissile:
         return targetTile;
@@ -1664,6 +2061,7 @@ export class PlayerImpl implements Player {
       case UnitType.SAMLauncher:
       case UnitType.City:
       case UnitType.Factory:
+      case UnitType.Airfield:
         return this.landBasedStructureSpawn(targetTile, validTiles);
       default:
         assertNever(unitType);
@@ -1765,6 +2163,57 @@ export class PlayerImpl implements Player {
     );
 
     return bestPort?.tile() ?? false;
+  }
+
+  /**
+   * Special ships (submarine/destroyer/carrier) are too big for rivers,
+   * so they are only built at a SEA port: a port whose water reaches
+   * open sea within a short channel sail (SeaNavigation.isSeaPort).
+   * A river/lake port refuses the build — canBuild false disables the
+   * button and nation AI skips the buy — instead of launching a capital
+   * ship that is born trapped in the channel (feedback 2026-12-28:
+   * specials leaving river ports stayed stuck, bots included). With
+   * both kinds of port, the ship launches from the closest sea port,
+   * never the nearer river one — that port is also the ship's home
+   * port, whose level is the ship's naval level (NavalLevel.ts).
+   * Naval mines are not built here at all: destroyers plant them.
+   */
+  specialShipSpawn(tile: TileRef): TileRef | false {
+    if (!this.mg.isWater(tile)) {
+      return false;
+    }
+    const tileComponent = this.mg.getWaterComponent(tile);
+    const bestPort = findClosestBy(
+      this.units(UnitType.Port),
+      (port) => this.mg.manhattanDist(port.tile(), tile),
+      (port) =>
+        port.isActive() &&
+        !port.isUnderConstruction() &&
+        tileComponent !== null &&
+        this.mg.hasWaterComponent(port.tile(), tileComponent) &&
+        isSeaPort(this.mg, port.tile()),
+    );
+    return bestPort?.tile() ?? false;
+  }
+
+  /**
+   * Land aircraft are built at an own active airfield with a free
+   * slot (capacity min(level, 3)): the closest such airfield to the
+   * clicked tile is the home airfield, whose level is the
+   * aircraft's air level. No airfield / every airfield full =
+   * canBuild false, which disables the build button and makes
+   * nation AI skip the buy.
+   */
+  aircraftSpawn(tile: TileRef): TileRef | false {
+    const best = findClosestBy(
+      this.units(UnitType.Airfield),
+      (field) => this.mg.manhattanDist(field.tile(), tile),
+      (field) =>
+        field.isActive() &&
+        !field.isUnderConstruction() &&
+        airfieldHasSlot(this.mg, field),
+    );
+    return best?.tile() ?? false;
   }
 
   landBasedUnitSpawn(tile: TileRef): TileRef | false {
@@ -1955,7 +2404,7 @@ export class PlayerImpl implements Player {
   }
 
   public isImmune(): boolean {
-    return isSpawnImmune(this, this.mg);
+    return isSpawnImmune(this, this.mg) || this.mg.isBirthShieldProtected(this);
   }
 
   public canAttackPlayer(
@@ -1964,6 +2413,7 @@ export class PlayerImpl implements Player {
   ): boolean {
     return (
       !spawnImmunityBlocksAttack(this, player, this.mg) &&
+      !this.mg.isBirthShieldProtected(player) &&
       !this.isFriendly(player, treatAFKFriendly)
     );
   }
@@ -2027,6 +2477,13 @@ export class PlayerImpl implements Player {
       markedDoomsdayClockTick: this.markedDoomsdayClockTick,
       rottedAtTick: this.rottedAtTick,
       betrayalCount: this._betrayalCount,
+      reputationPenalty: this._reputationPenalty,
+      generalClass: this._generalClass,
+      generalXp: this._generalXp,
+      generalTalents: [...this._generalTalents],
+      generalXpBySource: { ...this._generalXpBySource },
+      generalTileCounter: this._generalTileCounter,
+      generalAutoPickAtTick: this._generalAutoPickAtTick,
       embargoes: [...this.embargoes.values()].map((e) => ({
         target: w.player(e.target),
         createdAt: e.createdAt,
@@ -2100,6 +2557,15 @@ export class PlayerImpl implements Player {
     this.markedDoomsdayClockTick = s.markedDoomsdayClockTick;
     this.rottedAtTick = s.rottedAtTick;
     this._betrayalCount = s.betrayalCount;
+    this._reputationPenalty = s.reputationPenalty;
+    this._generalClass = s.generalClass;
+    this._generalXp = s.generalXp;
+    this._generalTalents = [...s.generalTalents];
+    this._generalXpBySource = { ...s.generalXpBySource };
+    this._generalTileCounter = s.generalTileCounter;
+    this._generalAutoPickAtTick = s.generalAutoPickAtTick ?? null;
+    this._generalViewCache = undefined;
+    this._generalEffectsCache = undefined;
     this.embargoes = new Map();
     for (const e of s.embargoes) {
       this.embargoes.set(r.playerID(e.target), {
@@ -2158,10 +2624,28 @@ export class PlayerImpl implements Player {
 
 export const PlayerSnapshot = snapshotType({
   name: "Player",
-  version: 2,
+  version: 4,
   migrations: {
     // v1 had no scenario nations, so none was playable.
     1: (d) => ({ ...d, playable: false }),
+    // v2 had no reputation penalty beyond the betrayal count.
+    2: (d) => ({ ...d, reputationPenalty: 0 }),
+    // v3 had no general; nations re-derive their class from their
+    // personality, humans start unchosen at level 1.
+    3: (d) => ({
+      ...d,
+      generalClass: null,
+      generalXp: 0,
+      generalTalents: [],
+      generalXpBySource: {
+        expansion: 0,
+        construction: 0,
+        trade: 0,
+        diplomacy: 0,
+        war: 0,
+      },
+      generalTileCounter: 0,
+    }),
   },
   schema: z.object({
     smallID: zInt(),
@@ -2180,6 +2664,33 @@ export const PlayerSnapshot = snapshotType({
     markedDoomsdayClockTick: zInt(),
     rottedAtTick: zInt(),
     betrayalCount: zInt(),
+    reputationPenalty: zInt(),
+    generalClass: z
+      .enum(["diplomat", "strategist", "commander", "administrator"])
+      .nullable(),
+    generalXp: zInt(),
+    generalTalents: z.array(
+      z.enum([
+        "mediator",
+        "firm_word",
+        "embassy_network",
+        "trade_routes",
+        "treasury",
+        "logistics",
+        "border_guard",
+        "offensive_doctrine",
+        "mobilization",
+      ]),
+    ),
+    generalXpBySource: z.object({
+      expansion: zInt(),
+      construction: zInt(),
+      trade: zInt(),
+      diplomacy: zInt(),
+      war: zInt(),
+    }),
+    generalTileCounter: zInt(),
+    generalAutoPickAtTick: zInt().nullable().optional(),
     embargoes: z.array(
       z.object({
         target: zPlayerRef(),

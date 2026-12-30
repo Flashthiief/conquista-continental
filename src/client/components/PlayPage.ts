@@ -3,6 +3,7 @@ import { LitElement, html } from "lit";
 import { customElement } from "lit/decorators.js";
 import "./CosmeticBackground";
 import "./FeedbackPollSpot";
+import "./HomeModes";
 import "./HomeXpBooster";
 import "./JingleJamBanner";
 import "./NavAccountMenu";
@@ -28,7 +29,7 @@ export class PlayPage extends LitElement {
 
         <!-- Mobile: Fixed top bar -->
         <div
-          class="lg:hidden fixed left-0 right-0 top-[var(--top-ad-height,0px)] z-40 pt-[env(safe-area-inset-top)] bg-surface border-b border-white/10"
+          class="lg:hidden fixed left-0 right-0 top-0 z-40 pt-[env(safe-area-inset-top)] bg-surface border-b border-white/10"
         >
           <div
             class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center h-14 px-2 gap-2"
@@ -77,14 +78,6 @@ export class PlayPage extends LitElement {
               <nav-utility-icons size="mobile"></nav-utility-icons>
               <nav-account-menu variant="mobile"></nav-account-menu>
             </div>
-          </div>
-          <div
-            class="lg:hidden absolute left-0 right-0 top-full h-0 overflow-visible pointer-events-none z-20"
-            aria-hidden="true"
-          >
-            <div
-              class="christmas-icicles-strip relative w-full h-0 overflow-visible"
-            ></div>
           </div>
         </div>
 
@@ -140,6 +133,11 @@ export class PlayPage extends LitElement {
             class="hidden lg:flex lg:h-full lg:flex-col w-full min-w-0"
           ></streaming-now>
         </div>
+
+        <!-- Official modes first: always-open matches bots complete, so the
+             home never depends on other players. The public-lobby selector
+             below keeps the multiplayer and custom flows as they were. -->
+        <home-modes></home-modes>
 
         <game-mode-selector></game-mode-selector>
         <!-- The XP booster's stand-in, under Join Lobby: shown only while an

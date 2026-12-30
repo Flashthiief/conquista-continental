@@ -194,8 +194,7 @@ if (!document.getElementById(COSMETIC_CARD_STYLE_ID)) {
        treatment, and suppressing them left the card with a frozen gold wash
        and invisible (opacity: 0) sparkles rather than a calmer effect. */
 
-    /* A flash sale's item: the theme's accent (blue; orange under the
-       Halloween theme, which overrides --color-aquarius), pulsing all the
+    /* A flash sale's item: the theme's accent (--color-aquarius), pulsing all the
        time (not only on hover), with a light running round the edge. Listed
        after the rarity rules so it wins over a legendary card's hover pulse. */
     @keyframes cosmetic-card-flash-pulse {

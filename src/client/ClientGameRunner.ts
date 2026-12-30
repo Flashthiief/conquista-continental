@@ -40,7 +40,6 @@ import {
   translateText,
 } from "../client/Utils";
 import { rememberAdmitted } from "./AdmittedLobbies";
-import { AmbientFx } from "./AmbientFx";
 import { clearSavedLooks } from "./components/card/SavedLooks";
 import { MapLayerController } from "./controllers/MapLayerController";
 import { cancelPendingResume, setGameInProgress } from "./Cosmetics";
@@ -94,7 +93,6 @@ import {
   showGLGate,
   trackGLInit,
 } from "./render/gl";
-import { newYearArt } from "./render/gl/NewYearArt";
 import { ALL_UNIT_TYPES } from "./render/types";
 import {
   loadLobbyMap,
@@ -103,7 +101,6 @@ import {
   scenarioStartInfo,
 } from "./scenario/LobbyScenario";
 import { useScenarioMap } from "./scenario/ScenarioBundle";
-import { newYearEffectsActive } from "./SeasonalFx";
 import { versionedPathForMismatchedGame } from "./ServerList";
 import { audioMixer, initAudioMixer } from "./sound/AudioMixer";
 import { SoundManager } from "./sound/SoundManager";
@@ -772,7 +769,6 @@ function createWebGLView(
   terrainMap: TerrainMapData,
   config: Config,
   settings: RenderSettings,
-  newYearEffects: boolean,
 ): {
   view: MapRenderer;
   glCanvas: HTMLCanvasElement;
@@ -844,7 +840,6 @@ function createWebGLView(
       settings,
       captureRaf,
       captureCaf,
-      newYearEffects ? newYearArt() : undefined,
     );
   } catch (e) {
     if (e instanceof GLUnavailableError) {
@@ -890,18 +885,12 @@ function mountWebGLFrameLoop(
   gameView: GameView,
   eventBus: EventBus,
   onFrame: (nowMs: number) => void,
-  newYearEffects: boolean,
 ): { builder: WebGLFrameBuilder; stopFrameLoop: () => void } {
   const gameMap = terrainMap.gameMap;
   const mapWidth = gameMap.width();
   const mapHeight = gameMap.height();
   // Before the loop and observer start: if it throws, nothing is left running.
-  const builder = new WebGLFrameBuilder(
-    view,
-    newYearEffects
-      ? new AmbientFx(gameMap, (tile) => view.spawnAmbientFx(tile))
-      : undefined,
-  );
+  const builder = new WebGLFrameBuilder(view);
 
   // Cache canvas dimensions to avoid forced reflows every frame. Reading
   // clientWidth/clientHeight flushes pending layout — at 60fps that's a
@@ -950,6 +939,14 @@ function mountWebGLFrameLoop(
     // Resolve owner via the first unit in the move set.
     const firstUnit = gameView.unit(e.unitIds[0]);
     if (firstUnit === undefined) return;
+    // Order marker is private (Matheus 29/12h): in singleplayer the
+    // bots' move intents flow through this same event bus, and their
+    // click marks were rendering on the player's screen, far from
+    // any of his ships. Only the local player's own orders show.
+    const me = gameView.myPlayer();
+    if (me === null || firstUnit.owner().smallID() !== me.smallID()) {
+      return;
+    }
     view.showMoveIndicator(tx, ty, firstUnit.owner().smallID());
   });
 
@@ -1115,16 +1112,10 @@ async function createClientGame(
       return settings;
     };
 
-    const newYearEffects = newYearEffectsActive(
-      userSettings,
-      new Date(),
-      config.isReplay(),
-    );
     const { view, glCanvas, cachedWebGLFrameCallback } = createWebGLView(
       gameMap,
       config,
       resolveRenderSettings(),
-      newYearEffects,
     );
     cleanups.unshift(
       () => view.dispose(),
@@ -1277,7 +1268,6 @@ async function createClientGame(
         health.recordFrame(nowMs);
         graphicsMonitor.onFrame();
       },
-      newYearEffects,
     );
     cleanups.unshift(stopFrameLoop);
 

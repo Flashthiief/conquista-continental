@@ -58,7 +58,7 @@ import { formatXp, xpBonusText, xpProgressText } from "./XpBar";
 
 // The XP booster's line on the end screen: Malibu Blue and Aquarius, the
 // brand blues its homepage card and Inventory section use.
-const BOOSTER_COLORS: readonly [string, string] = ["#0084d1", "#3fa9f5"];
+const BOOSTER_COLORS: readonly [string, string] = ["#0d9488", "#2dd4bf"];
 
 // What the XP section of a finished game is showing. The caller owns the
 // fetching; this element only renders, so every state can be set directly.

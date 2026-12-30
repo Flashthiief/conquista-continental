@@ -155,6 +155,73 @@ export class Config {
     return this.spawnImmunityDuration() > DEFAULT_SPAWN_IMMUNITY_TICKS;
   }
 
+  // --- Strong diplomacy (MVP fatia 1, modo Conquista) ---
+  // On unless the lobby/mode explicitly turns it off (Batalha Rapida).
+  strongDiplomacy(): boolean {
+    return this._gameConfig.strongDiplomacy ?? true;
+  }
+  /**
+   * General (fatia 4): class/level/XP/talents for real players.
+   * Follows strong diplomacy unless the lobby overrides it, so
+   * Conquista has a general and Batalha Rapida does not.
+   */
+  generalEnabled(): boolean {
+    return this._gameConfig.general ?? this.strongDiplomacy();
+  }
+  /** Warning window between declaring war and the first legal attack: 60s. */
+  warDeclarationWarningTicks(): Tick {
+    return Math.round(60_000 / this.msPerTick());
+  }
+  /** Birth shield: no attacks/nukes on a real player for the first 3 min. */
+  birthShieldTicks(): Tick {
+    return Math.round(180_000 / this.msPerTick());
+  }
+  /**
+   * Betrayal exposure (2026-12-29, "o escudo cai para todos"): for
+   * 5 min after breaking an alliance/treaty, the betrayer may be
+   * attacked / declared on by ANY real player with no warning
+   * window and no reputation cost to the attacker. Same length as
+   * a non-aggression treaty: long enough for the map to punish,
+   * short enough that one mistake is not a death sentence.
+   */
+  betrayalExposureTicks(): Tick {
+    return Math.round(300_000 / this.msPerTick());
+  }
+  /** A peace offer stays open for 90s before it expires unanswered. */
+  peaceProposalDurationTicks(): Tick {
+    return Math.round(90_000 / this.msPerTick());
+  }
+  /** A non-aggression treaty lasts 5 min; renew by proposing again. */
+  nonAggressionTreatyDurationTicks(): Tick {
+    return Math.round(300_000 / this.msPerTick());
+  }
+  /** A treaty offer stays open for 90s before it expires unanswered. */
+  treatyProposalDurationTicks(): Tick {
+    return Math.round(90_000 / this.msPerTick());
+  }
+  /** An ultimatum (pay indemnity or face war) gives the target 90s. */
+  ultimatumDurationTicks(): Tick {
+    return Math.round(90_000 / this.msPerTick());
+  }
+  /** Anti-spam: same issuer cannot ultimatum the same target for 5 min. */
+  ultimatumCooldownTicks(): Tick {
+    return Math.round(300_000 / this.msPerTick());
+  }
+  /**
+   * Refusing/ignoring an ultimatum gives the issuer just cause for
+   * 3 min: declaring war in that window warns for only 15s, not 60s.
+   */
+  ultimatumJustCauseTicks(): Tick {
+    return Math.round(180_000 / this.msPerTick());
+  }
+  ultimatumReducedWarningTicks(): Tick {
+    return Math.round(15_000 / this.msPerTick());
+  }
+  /** Anti-spam: diplomatic embargo start/stop toggles at most every 30s. */
+  embargoToggleCooldownTicks(): Tick {
+    return Math.round(30_000 / this.msPerTick());
+  }
+
   gameConfig(): GameConfig {
     return this._gameConfig;
   }
@@ -213,6 +280,70 @@ export class Config {
     switch (type) {
       case UnitType.Warship:
         info = { maxHealth: 1000 };
+        break;
+      // Special naval units (fatia 6). Build times apply at the port
+      // (under construction, cannot move or fire); instantBuild skips them.
+      case UnitType.Submarine:
+        info = {
+          maxHealth: 500,
+          constructionDuration: this.instantBuild() ? 0 : 15 * 10,
+        };
+        break;
+      case UnitType.Destroyer:
+        // HP 650 -> 750 (rodada 29/12j): a 750k special was losing
+        // the straight duel to a 250k warship (shells ~262 avg
+        // every 2s from 130 tiles vs torpedo range 60).
+        info = {
+          maxHealth: 750,
+          constructionDuration: this.instantBuild() ? 0 : 10 * 10,
+        };
+        break;
+      case UnitType.AircraftCarrier:
+        // Rodada 29/12f (Matheus): "os porta aviões tem que ter a
+        // defesa mais reduzida pra depender de um Striker group ou
+        // escolta". HP 1500 -> 900: alone it is a valuable, fragile
+        // target (2 submarine torpedoes or 2 bomber strikes sink
+        // it, less than a warship's 1000 HP); escorted by destroyers
+        // / warships / fighters it stays strong through its planes.
+        info = {
+          maxHealth: 900,
+          constructionDuration: this.instantBuild() ? 0 : 30 * 10,
+        };
+        break;
+      case UnitType.CarrierPlane:
+        // A squadron, not a single plane: it must survive a warship's
+        // AA retaliation (shells of 200-325, one per 20 ticks) on the
+        // way in and back out, or every sortie reads as a kamikaze
+        // (feedback 2026-12-28). Concentrated AA / a destroyer escort
+        // still shoots it down.
+        info = { maxHealth: 700 };
+        break;
+      case UnitType.NavalMine:
+        info = {
+          maxHealth: 100,
+          constructionDuration: this.instantBuild() ? 0 : 5 * 10,
+        };
+        break;
+      // Land air force (2026-12-29). Airfield is an upgradable land
+      // structure; fighter/bomber are built at an airfield with a
+      // free slot and sit under construction there before flying.
+      case UnitType.Airfield:
+        info = {
+          constructionDuration: this.instantBuild() ? 0 : 10 * 10,
+          upgradable: true,
+        };
+        break;
+      case UnitType.Fighter:
+        info = {
+          maxHealth: 500,
+          constructionDuration: this.instantBuild() ? 0 : 10 * 10,
+        };
+        break;
+      case UnitType.Bomber:
+        info = {
+          maxHealth: 800,
+          constructionDuration: this.instantBuild() ? 0 : 15 * 10,
+        };
         break;
       case UnitType.Shell:
         info = { damage: 250 };
@@ -471,5 +602,411 @@ export class Config {
 
   allianceExtensionPromptOffset(): number {
     return 300; // 30 seconds before expiration
+  }
+
+  // --- Special naval units (fatia 6; rodadas 28/12 e 29/12, regras
+  // do Matheus) ---
+  // Counter cycle: submarine (stealth torpedo, ONLY on its owner's
+  // explicit order — never automatic fire) > warship/carrier/trade;
+  // destroyer (sonar + torpedo vs any ship + mine clearing +
+  // limited AA, plants the mines) > submarine/mine/plane/atom bomb;
+  // warship/carrier > destroyer in a surface fight; mine > anything
+  // that sails over it undetected (one hit kills, see navalMineDamage).
+  // ONLY a destroyer (its torpedo) and another submarine (its torpedo,
+  // on order) can damage a submarine at all (rodada 29/12): warship
+  // shells, carrier planes, SAMs, mines and nukes/MIRVs never hurt
+  // one, revealed or not. Non-stealth ships (destroyer,
+  // carrier/plane, warship) fire automatically; stealth ships
+  // (submarine, mine) only act on the owner's order (for a bot, an
+  // explicit AI decision). A stealth unit that attacks is revealed
+  // to enemies for stealthRevealTicks.
+  // Naval level = home-port level (see game/NavalLevel.ts for the
+  // exact rule); it scales submarine salvo size, carrier planes in
+  // the air at once and destroyer AA capacity. Ranges in tiles,
+  // cooldowns in ticks (10 ticks = 1s).
+
+  /**
+   * Radius a destroyer's sonar reveals submarines and mines in.
+   * 75 -> 95 (rodada 29/12n, alcance): torpedo range rose 60 -> 75,
+   * and sonar must stay ABOVE the submarine's torpedo range so a
+   * submarine still has to enter sonar to shoot and is revealed
+   * for 10s when it fires (defensive-line counter). Margin 20.
+   */
+  destroyerSonarRange(): number {
+    return 95;
+  }
+  /**
+   * Destroyer torpedo (rodada 29/12g, Matheus: "Destroyers tem
+   * torpedos tambem" + "o dano do torpedo aumente"): a real torpedo
+   * against ANY ship — warship, carrier, destroyer, submarine,
+   * trade and transport — ordered by the player, and automatic in
+   * an active war against military ships (carrier first; never
+   * wasted on a trade ship on its own). Damage 200 -> 300
+   * (29/12g) -> 450 with cooldown 6s -> 5s (29/12j, Matheus:
+   * destroyers were losing to normal warships; a torpedo that
+   * connects is devastating, above all to smaller hulls) —
+   * still below the submarine specialist (800/salvo, stealth).
+   * Breakpoints at 450: warship (1000 HP) 3 torpedoes, carrier
+   * (900) 2, destroyer (750) 2, submarine (500) 2 — a caught
+   * submarine dies in ~5s of sustained contact but can still break
+   * away if it leaves the torpedo range between shots.
+   * Range 60 -> 75 (rodada 29/12n): Matheus found destroyer/sub
+   * attacks reading as disobedient at 60; sonar rose to 95 in the
+   * same round so the counter relation (sonar > sub torpedo) holds.
+   */
+  destroyerTorpedoRange(): number {
+    return 75;
+  }
+  /**
+   * Naval blockade radius (29/12j): a destroyer anchored in a
+   * defensive line blocks passage for everyone except allies.
+   * Enemy merchants crossing it in war are captured; merchants
+   * in peacetime route around it or return to their origin port
+   * unpaid. Same radius as the torpedo it enforces with.
+   */
+  destroyerBlockadeRadius(): number {
+    return this.destroyerTorpedoRange();
+  }
+  destroyerTorpedoDamage(): number {
+    return 450;
+  }
+  destroyerTorpedoCooldown(): Tick {
+    return 50; // 5s
+  }
+  /** @deprecated Renamed to destroyerTorpedo* (rodada 29/12). */
+  destroyerDepthChargeRange(): number {
+    return this.destroyerTorpedoRange();
+  }
+  /** @deprecated Renamed to destroyerTorpedo* (rodada 29/12). */
+  destroyerDepthChargeDamage(): number {
+    return this.destroyerTorpedoDamage();
+  }
+  /** @deprecated Renamed to destroyerTorpedo* (rodada 29/12). */
+  destroyerDepthChargeCooldown(): Tick {
+    return this.destroyerTorpedoCooldown();
+  }
+  /** Weak surface gun: a destroyer loses a straight fight to a warship. */
+  destroyerGunRange(): number {
+    return 90;
+  }
+  destroyerGunDamage(): number {
+    return 70;
+  }
+  destroyerGunCooldown(): Tick {
+    return 20; // 2s
+  }
+  /**
+   * Mine counterplay (rodada 29/12d, feedback do Matheus jogando:
+   * "as minas nao tao muito funcionais ainda... estava colocando
+   * elas enquanto tinham varios destroyers perto"). Before: sonar
+   * found a mine at 75 and the destroyer cleared it from 50 tiles
+   * away every 3s, so a mine planted anywhere near enemy
+   * destroyers vanished almost instantly and never threatened
+   * anyone. Now the destroyer is still THE counter, but it has to
+   * work exposed:
+   * - auto-sweep only starts inside destroyerMineDetectRange (40,
+   *   well under the 95 sonar that still reveals mines/subs and
+   *   hunts submarines; a player can still order a clear on a
+   *   mine they can see, the ship sails to it);
+   * - clearing itself reaches only 25 tiles, so the destroyer
+   *   must close into the field (inside surface-gun/torpedo
+   *   reach of whatever guards it) instead of vacuuming from 50;
+   * - one mine per 10s per destroyer, so a field of N mines holds
+   *   a lone sweeper for ~10s x N in the open;
+   * - a freshly planted mine settles for navalMineSettleTicks:
+   *   armed and detonating, but not sweepable yet, so planting
+   *   into disputed water always buys a real threat window.
+   */
+  destroyerMineDetectRange(): number {
+    return 40;
+  }
+  destroyerMineClearRange(): number {
+    return 25;
+  }
+  destroyerMineClearCooldown(): Tick {
+    return 100; // 10s per mine swept
+  }
+  /** Ticks a planted mine detonates but cannot be swept yet. */
+  navalMineSettleTicks(): Tick {
+    return 100; // 10s
+  }
+  /**
+   * Submarine torpedo: range/damage/cooldown (12s between salvos).
+   * Damage raised 350 -> 500 (rodada 28/12) -> 650 (29/12g) ->
+   * 800 (29/12j, Matheus: a torpedo that connects is devastating,
+   * above all to smaller hulls). Shots to sink at level 1
+   * (one torpedo per salvo): warship (1000 HP) 2, carrier (900) 2,
+   * destroyer (750) 1, submarine (500) 1. Higher naval level fires
+   * a bigger salvo at once (submarineTorpedoesPerSalvo), so a
+   * level-2 salvo (1600) sinks a warship or a carrier outright —
+   * the reward for upgrading the home port, paid for by the 10s
+   * reveal after firing. Still the strongest torpedo in the game:
+   * the destroyer's is 450 (see destroyerTorpedoDamage).
+   */
+  submarineTorpedoRange(): number {
+    // 60 -> 75 (rodada 29/12n, alcance), same as the destroyer
+    // torpedo; destroyer sonar is 95, so the sub still enters
+    // sonar before it can fire.
+    return 75;
+  }
+  submarineTorpedoDamage(): number {
+    return 800;
+  }
+  submarineTorpedoCooldown(): Tick {
+    return 120;
+  }
+  /** Torpedoes per salvo by naval level: = level, capped at 3. */
+  submarineTorpedoesPerSalvo(navalLevel: number): number {
+    return Math.min(3, Math.max(1, navalLevel));
+  }
+  /**
+   * Ticks a stealth unit (submarine/mines) stays visible to enemies
+   * after attacking (10s). After the window it hides again unless an
+   * enemy destroyer's sonar still covers it.
+   */
+  stealthRevealTicks(): Tick {
+    return 100;
+  }
+  /**
+   * Mines are planted by destroyers only (no port construction):
+   * the destroyer sails to the ordered water and plants within
+   * navalMinePlantRange tiles of itself, paying the NavalMine cost
+   * curve (25k -> 150k), at most one mine per cooldown.
+   */
+  navalMinePlantRange(): number {
+    return 20;
+  }
+  navalMinePlantCooldown(): Tick {
+    return 300; // 30s between mines from the same destroyer
+  }
+  /** A ship sailing within this radius of an armed mine sets it off. */
+  navalMineTriggerRange(): number {
+    return 6;
+  }
+  /**
+   * Mine damage is a HITKILL (rodada 29/12, was 750): any ship that
+   * sets a mine off dies in one blow — warship (1000 HP), carrier
+   * (1500), trade/transport ships and the specials alike. The value
+   * is deliberately far above every ship's max health (veteran
+   * warships included), and NavalMineExecution also floors the hit
+   * at the victim's remaining health, so no hull survives it.
+   * Two exceptions are DETECTION, not damage immunity: a destroyer
+   * never triggers a mine because its sonar sees and sweeps it
+   * first, and a submarine never triggers one either — only a
+   * destroyer torpedo or another submarine can damage a submarine
+   * (rodada 29/12), so the mine stays armed as it passes.
+   * Flat damage at every naval level (the level is exposed for
+   * display; the scaling stats are salvo/planes/AA).
+   */
+  navalMineDamage(): number {
+    return 10_000;
+  }
+  /**
+   * Destroyer anti-aircraft fire: carrier planes and the AtomBomb
+   * ONLY (rodada 29/12: an atom bomb in AA range is shot down,
+   * spending one magazine shell; HydrogenBomb, MIRV and MIRV
+   * warheads are NEVER AA targets — those stay with the SAM
+   * launcher). Finite ammunition: capacity grows with naval level,
+   * one shell reloads every destroyerAaReloadTicks (10s), so an
+   * emptied destroyer lets planes/bombs through until it reloads.
+   * Damage 175 x capacity 4 = 700 at level 1: a full magazine
+   * exactly downs one plane (700 HP) if every shell connects; an
+   * atom bomb (no hull health) falls to a single shell.
+   *
+   * Range cut 90 -> 40 (rodada 29/12): destroyer AA must reach WELL
+   * less than a SAM launcher (samRange level 1 = 70, up to 150).
+   * 40 is a little over half the level-1 SAM radius, so the SAM is
+   * the area air defence and the destroyer only covers its own
+   * immediate escort bubble. The surface gun keeps its 90 range.
+   */
+  destroyerAaRange(): number {
+    return 40;
+  }
+  /**
+   * SAM launcher vs carrier plane (rodada 29/12): a plane inside the
+   * SAM radius (samRange(level), 70 at level 1) is shot down by ONE
+   * SAM missile — damage equals the plane's full 700 HP. Firing
+   * spends a SAM tube on the normal SAMCooldown, exactly like an
+   * anti-nuke launch.
+   */
+  samPlaneDamage(): number {
+    // Hitkill against every aircraft (carrier plane 700 HP, fighter
+    // 500, bomber 800): one SAM missile inside the radius downs it.
+    return 1000;
+  }
+  destroyerAaDamage(): number {
+    return 175;
+  }
+  destroyerAaCooldown(): Tick {
+    return 15; // 1.5s between AA shells
+  }
+  /**
+   * Chance one destroyer AA shell downs an AtomBomb (Matheus
+   * 2026-12-29): 50%, deliberately BELOW the SAM, which stays
+   * reliable/hitkill in radius. A destroyer line is a leaky
+   * screen, not a wall: 1 hull 50%, 2 hulls 75%, 3 hulls 87.5%,
+   * 4 hulls 93.75% per bomb (one shell each), and the finite
+   * magazine caps salvo defence. AA vs aircraft unchanged.
+   */
+  destroyerAaAtomInterceptChance(): number {
+    return 0.5;
+  }
+  /**
+   * Defensive-line AA vs HydrogenBomb (Matheus 2026-12-29): ONLY
+   * anchored in the line, 35% per shell (+5% per coordinated
+   * line-mate, cap 60% — see DestroyerExecution.aaMissileChance),
+   * well under the SAM's reliable interception. Free-sailing
+   * destroyers never touch hydra/MIRV. Hydra spam still breaks a
+   * line: magazine is finite and each hydra costs 5M against
+   * 750k hulls — money against money on both sides.
+   */
+  destroyerLineAaHydraInterceptChance(): number {
+    return 0.35;
+  }
+  /**
+   * Carrier plane AtomBomb interception (Matheus 2026-12-29): the
+   * carrier launches a plane at an atom bomb passing within this
+   * radius; an airborne plane diverts to one within half of it.
+   * ONLY AtomBomb — HydrogenBomb/MIRV are intercontinental, no
+   * fighter intercepts those.
+   */
+  carrierPlaneInterceptRange(): number {
+    // 90 -> 120 (rodada 29/12n), matching the land fighter's new
+    // patrol radius: the carrier's defensive bubble is at least a
+    // land base's, its strike radius (220) is the projection.
+    return 120;
+  }
+  /** AA magazine by naval level: 4/6/8/10/12, capped at 12. */
+  destroyerAaCapacity(navalLevel: number): number {
+    return Math.min(12, 4 + 2 * Math.max(0, navalLevel - 1));
+  }
+  /** Ticks to reload one AA shell (continuous, anywhere at sea). */
+  destroyerAaReloadTicks(): Tick {
+    return 100;
+  }
+  /**
+   * Carrier air wing: strike radius, plane damage, rearm cooldown.
+   * Strike radius 180 -> 220 (rodada 29/12n): land bomber rose
+   * 140 -> 175, and the carrier must keep projecting FARTHER than
+   * a fixed airfield — that projection is its whole job (10M).
+   */
+  carrierPlaneRange(): number {
+    return 220;
+  }
+  /**
+   * Carrier-plane strike damage by naval level (29/12f, Matheus:
+   * "o dano dos aviões aumentam suavemente conforme o nível
+   * aumenta" — ALL aircraft). Was flat 300 at every level; now
+   * 300/340/380/420/460 (L1-L5+), the same smooth ~11-14%/level
+   * curve as fighter (+25) and bomber (+50): every level gains,
+   * no jump. Level = home-port level via the carrier.
+   */
+  carrierPlaneDamage(navalLevel = 1): number {
+    return 300 + 40 * Math.min(4, Math.max(0, navalLevel - 1));
+  }
+  carrierPlaneCooldown(): Tick {
+    return 150; // 15s to rearm AFTER the plane lands back (or is lost)
+  }
+  /** Planes airborne at once by naval level: = level, capped at 3. */
+  carrierMaxPlanes(navalLevel: number): number {
+    return Math.min(3, Math.max(1, navalLevel));
+  }
+  /** Minimum ticks between two launches from the same carrier. */
+  carrierLaunchIntervalTicks(): Tick {
+    return 30; // 3s, so a multi-plane salvo staggers visibly
+  }
+  /**
+   * A ship whose home port fell keeps its naval level frozen; it
+   * rebases (adopts a new home port, tracking its level from then)
+   * when it sails within this many tiles of an own active port.
+   */
+  navalRebaseRange(): number {
+    return 30;
+  }
+  // --- Land air force (2026-12-29) ---
+  // Airfield capacity mirrors the carrier wing: min(level, 3)
+  // aircraft based at once. Aircraft level = home airfield level;
+  // it scales capacity (via the base) and weapon damage below.
+  // Fighter: pure interceptor — enemy aircraft + AtomBomb only,
+  // never HydrogenBomb/MIRV/warheads (same rule as destroyer AA),
+  // and NO ground/naval damage at all. Bomber: one heavy strike
+  // per sortie inside its action radius from the base, then it
+  // must fly home and rearm; SAM (hitkill), destroyer AA and
+  // enemy fighters are its counters. Prices: fighter 600k,
+  // bomber 2M, airfield 200k build / level-priced upgrades.
+  airfieldCapacity(level: number): number {
+    return Math.min(3, Math.max(1, level));
+  }
+  /**
+   * Fighter patrol/intercept radius around its base (tiles).
+   * 150 -> 90 (Matheus 2026-12-29, fuel/range: a land base is
+   * REGIONAL) -> 120 (rodada 29/12n: 90 read as too short in
+   * play — an airfield in Cuba barely covered Haiti). Still
+   * regional, still under the bomber (175) and far under the
+   * carrier plane (220): no plane crosses the map.
+   */
+  fighterPatrolRange(): number {
+    return 120;
+  }
+  /** Fighter weapon reach once it closes on the target. */
+  fighterWeaponRange(): number {
+    return 30;
+  }
+  /** Damage per burst by air level: 175/200/225/250/275 (L1-L5+).
+   *  L1: 4 bursts down a carrier plane (700), 3 a fighter (500),
+   *  5 a bomber (800). An AtomBomb falls to one burst. */
+  fighterDamage(airLevel: number): number {
+    return 175 + 25 * Math.min(4, Math.max(0, airLevel - 1));
+  }
+  fighterCooldown(): Tick {
+    return 20; // 2s between bursts
+  }
+  /** Air steps per tick (carrier plane flies 4). */
+  fighterSpeed(): number {
+    return 5;
+  }
+  /**
+   * Bomber action radius from its home airfield (tiles).
+   * 220 -> 140 (Matheus 2026-12-29: regional strike) -> 175
+   * (rodada 29/12n, measured on the Americas map, the playable
+   * map with both Cuba and Belize nations: westernmost Cuba land
+   * (1306,1652) to the Belize spawn (1213,1779) is 157 tiles, so
+   * 140 could not reach Belize even from west Cuba, while east
+   * Cuba reaches Haiti's spawn at 63. 175 reaches Belize from a
+   * west-Cuba airfield with ~18 tiles to spare; from central
+   * Cuba (spawn to spawn 276) it still does not — placement
+   * matters, and the carrier (220) still projects farther).
+   */
+  bomberRange(): number {
+    return 175;
+  }
+  /** Strike damage by air level: 450/500/550/600/650 (L1-L5+).
+   *  L1: warship (1000) 3 sorties, destroyer (650) 2, carrier
+   *  (1500) 4, structure level (1000 pts) 3. Never a submarine. */
+  bomberDamage(airLevel: number): number {
+    return 450 + 50 * Math.min(4, Math.max(0, airLevel - 1));
+  }
+  /** Rearm time at the base after landing from a sortie. */
+  bomberRearmTicks(): Tick {
+    return 200; // 20s
+  }
+  bomberSpeed(): number {
+    return 3;
+  }
+  /**
+   * Bomb-release radius (rodada 29/12f): the bomber strikes when it
+   * closes to this many tiles of the target instead of having to
+   * land exactly on the target's tile — against a moving ship the
+   * exact-tile rule read as "ataques não tão funcionando tão bem"
+   * (feedback do Matheus jogando): the bomber chased, overflew and
+   * turned home with the bombs still aboard.
+   */
+  bomberStrikeRange(): number {
+    return 8;
+  }
+
+  /** Structure damage points that knock one level off a structure. */
+  structureDamagePerLevel(): number {
+    return 1000;
   }
 }

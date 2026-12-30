@@ -1,6 +1,5 @@
-// Where the homepage XP booster card sits: the spot the player dragged it to,
-// which half of the window that is, and whether an ad has pushed it out of
-// its corner into the page.
+// Where the homepage XP booster card sits: the spot the player dragged it to
+// and which half of the window that is.
 
 export type Side = "left" | "right";
 
@@ -13,15 +12,14 @@ export type Position = { side: Side; x: number; bottom: number };
 
 /**
  * Where the card shows on wider screens: floating in its corner, or in the
- * page under the game modes while an ad covers that corner.
+ * page under the game modes. (The column placement was for when a homepage
+ * ad covered the corner; with the ads gone the card stays in its corner.)
  */
 export type Placement = "corner" | "column";
 
 const POSITION_KEY = "xpBoosterCardPosition";
 // Kept this far inside the window.
 const EDGE_PX = 8;
-// An ad this close to the card counts as covering it.
-const AD_PAD_PX = 8;
 
 export function readPosition(): Position | null {
   try {
@@ -77,50 +75,14 @@ export function clampOffset(
 
 /**
  * How much of the window's bottom the page footer takes up, 0 while it's
- * scrolled out of view. The footer is drawn over the card. Includes what a
- * theme draws above the footer's box (--footer-overhang: Christmas snow).
+ * scrolled out of view. The footer is drawn over the card.
  */
 export function footerInset(): number {
   const footer = document.querySelector("page-footer footer");
   if (footer === null) return 0;
   const { top, height } = footer.getBoundingClientRect();
   if (height === 0) return 0;
-  const overhang =
-    parseFloat(
-      getComputedStyle(footer).getPropertyValue("--footer-overhang"),
-    ) || 0;
-  return Math.max(0, window.innerHeight - top + overhang);
-}
-
-/**
- * Whether a Playwire ad is showing over `rect`. Its units are <body>
- * children with a pw- id (the gutter rails) or class (the corner video); one
- * counts once it has drawn something (a frame, image or video with a size),
- * since an empty slot covers nothing.
- */
-export function adCovers(
-  rect: DOMRect,
-  root: Element = document.body,
-): boolean {
-  for (const el of root.children) {
-    const isAd =
-      el.id.startsWith("pw-") ||
-      [...el.classList].some((c) => c.startsWith("pw-"));
-    if (!isAd) continue;
-    for (const media of el.querySelectorAll("iframe, img, video")) {
-      const r = media.getBoundingClientRect();
-      if (r.width === 0 || r.height === 0) continue;
-      if (
-        r.left < rect.right + AD_PAD_PX &&
-        r.right > rect.left - AD_PAD_PX &&
-        r.top < rect.bottom + AD_PAD_PX &&
-        r.bottom > rect.top - AD_PAD_PX
-      ) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return Math.max(0, window.innerHeight - top);
 }
 
 // Shared by the two card elements: the floating one decides, the one in the

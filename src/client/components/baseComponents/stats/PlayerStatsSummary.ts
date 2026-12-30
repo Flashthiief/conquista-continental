@@ -109,7 +109,7 @@ const UNIT_ICONS = {
   tradeShip: "images/TradeShipIconWhite.svg",
   troop: "images/SoldierIcon.svg",
   nuke: "images/NukeIconWhite.svg",
-  warship: "images/DestroyerIconWhite.svg",
+  warship: "images/BattleshipIconWhite.svg",
   gold: "images/GoldCoinIcon.svg",
 } as const;
 

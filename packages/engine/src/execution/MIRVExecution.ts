@@ -115,6 +115,20 @@ export class MirvExecution implements Execution {
 
   tick(ticks: number): void {
     if (this.nuke === null) {
+      // Strong diplomacy gate, same as NukeExecution.
+      const target = this.mg.owner(this.dst);
+      if (target.isPlayer() && target !== this.player) {
+        const attempt = this.mg.attemptDiplomaticAttack(this.player, target);
+        if (attempt !== "allowed" && attempt !== "betrayal") {
+          this.mg.addUpdate({
+            type: GameUpdateType.NukeLaunchBlocked,
+            playerID: this.player.smallID(),
+            tile: this.dst,
+          });
+          this.active = false;
+          return;
+        }
+      }
       const spawn = this.player.canBuild(UnitType.MIRV, this.dst);
       if (spawn === false) {
         console.warn(`cannot build MIRV`);

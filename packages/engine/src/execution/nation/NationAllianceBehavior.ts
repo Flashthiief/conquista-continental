@@ -20,6 +20,12 @@ import type {
 import { AllianceExtensionExecution } from "../alliance/AllianceExtensionExecution";
 import { AllianceRequestExecution } from "../alliance/AllianceRequestExecution";
 import {
+  allianceInterestScore,
+  betrayalExposureLimit,
+  betrayalExposureRisk,
+  personalityOf,
+} from "./DiplomacyStrategy";
+import {
   EMOJI_CONFUSED,
   EMOJI_HANDSHAKE,
   EMOJI_LOVE,
@@ -125,6 +131,25 @@ export class NationAllianceBehavior {
     isResponse: boolean,
     isExtension = false,
   ): boolean {
+    // Strong diplomacy (fatia 3): personality, public reputation,
+    // betrayal memory and the anti-leader coalition bias gate the
+    // inherited alliance brain. A known traitor, whoever betrayed us
+    // before, or (for most personalities) the runaway leader scores
+    // <= -2 and is refused outright; a fellow non-leader while a
+    // leader runs away scores >= 3 for warm personalities and is
+    // accepted as a coalition partner. In between, the inherited
+    // decision below decides as before.
+    if (this.game.config().strongDiplomacy()) {
+      const interest = allianceInterestScore(
+        this.game,
+        this.player,
+        otherPlayer,
+      );
+      if (interest <= -2) return false;
+      if (interest >= 3 && !this.hasTooManyAlliances(otherPlayer)) {
+        return true;
+      }
+    }
     // Easy (dumb) nations sometimes get confused and accept/reject randomly (Just like dumb humans do)
     if (this.isConfused()) {
       return this.random.chance(2);
@@ -445,6 +470,37 @@ export class NationAllianceBehavior {
     borderingEnemies: Player[],
   ): boolean {
     if (!this.player.isAlliedWith(otherPlayer)) return false;
+
+    // Strong diplomacy (fatia 3): betrayal now costs public
+    // reputation and is remembered, so merchant/isolationist nations
+    // do not betray a clean ally who never wronged them. Revenge
+    // against a betrayer or a known traitor stays on the table.
+    if (this.game.config().strongDiplomacy()) {
+      const personality = personalityOf(this.player);
+      const wrongedMe =
+        this.game.betrayalsAgainst(this.player, otherPlayer) > 0;
+      if (
+        (personality === "merchant" || personality === "isolationist") &&
+        !wrongedMe &&
+        otherPlayer.reputation() >= 50
+      ) {
+        return false;
+      }
+      // Betrayal exposure (2026-12-29): breaking this alliance
+      // drops the 60s declaration shield against EVERYONE for
+      // 5 min — any neighbor may attack us immediately, at no
+      // reputation cost to them. Only betray when the surrounding
+      // map cannot punish us beyond what our personality accepts.
+      // Exempt when the target is already a traitor/disconnected:
+      // breaking with them records no betrayal and opens no
+      // exposure, so punishing a traitor stays free.
+      if (!otherPlayer.isTraitor() && !otherPlayer.isDisconnected()) {
+        const risk = betrayalExposureRisk(this.game, this.player);
+        if (risk > betrayalExposureLimit(this.player, wrongedMe)) {
+          return false;
+        }
+      }
+    }
 
     const { difficulty } = this.game.config().gameConfig();
 

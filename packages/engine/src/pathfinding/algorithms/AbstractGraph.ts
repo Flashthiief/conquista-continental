@@ -1,4 +1,5 @@
 import { GameMap, TileRef } from "@openfront/engine-api/game/GameMap";
+import { SnapshotError } from "@openfront/engine-lib/snapshot/SnapshotType";
 import { DebugSpan } from "../../utilities/DebugSpan";
 import { BFSGrid } from "./BFS.Grid";
 import { ConnectedComponents } from "./ConnectedComponents";
@@ -24,6 +25,26 @@ export interface Cluster {
   x: number;
   y: number;
   nodeIds: number[];
+}
+
+/**
+ * A graph as stored in a game snapshot (see WaterManager: only while the
+ * graph is dirty, i.e. stale relative to the minimap). Node ids and edge
+ * ids are the array indexes; tiles are minimap tiles.
+ */
+export interface AbstractGraphState {
+  nodeTiles: Uint32Array;
+  nodeComponents: Uint32Array;
+  /** Flat [nodeA, nodeB, cost, clusterX, clusterY] per edge. */
+  edges: Uint32Array;
+  /** Node ids per cluster, indexed by cluster key, in builder order. */
+  clusters: number[][];
+  /**
+   * Non-empty path-cache entries. `index` is edgeId * 2 + direction
+   * (0 = nodeA→nodeB, 1 = nodeB→nodeA); the path runs from the
+   * direction's start node tile to its end node tile.
+   */
+  pathCache: { index: number; path: Uint32Array }[];
 }
 
 export class AbstractGraph {
@@ -213,6 +234,124 @@ export class AbstractGraph {
     }
 
     this._clusters[clusterKey].nodeIds.push(nodeId);
+  }
+
+  /** The whole graph, path cache included, for a game snapshot. */
+  snapshotState(): AbstractGraphState {
+    const edges = new Uint32Array(this._edges.length * 5);
+    this._edges.forEach((e, i) => {
+      edges.set([e.nodeA, e.nodeB, e.cost, e.clusterX, e.clusterY], i * 5);
+    });
+    const pathCache: AbstractGraphState["pathCache"] = [];
+    this._pathCache.forEach((path, index) => {
+      if (path !== null && path.length > 0) {
+        pathCache.push({ index, path: Uint32Array.from(path) });
+      }
+    });
+    return {
+      nodeTiles: Uint32Array.from(this._nodes, (n) => n.tile),
+      nodeComponents: Uint32Array.from(this._nodes, (n) => n.componentId),
+      edges,
+      clusters: this._clusters.map((c) => [...c.nodeIds]),
+      pathCache,
+    };
+  }
+
+  /**
+   * Rebuilds a graph stored by snapshotState() on a minimap of the given
+   * size. Snapshots are untrusted, so anything the builder could not have
+   * produced is a SnapshotError rather than a later crash or a route
+   * through tiles that do not exist.
+   */
+  static fromSnapshotState(
+    s: AbstractGraphState,
+    mapWidth: number,
+    mapHeight: number,
+    waterComponents: ConnectedComponents | null,
+  ): AbstractGraph {
+    const clusterSize = AbstractGraphBuilder.CLUSTER_SIZE;
+    const clustersX = Math.ceil(mapWidth / clusterSize);
+    const clustersY = Math.ceil(mapHeight / clusterSize);
+    const miniTiles = mapWidth * mapHeight;
+    const nodeCount = s.nodeTiles.length;
+    const bad = (what: string): never => {
+      throw new SnapshotError(`water graph is inconsistent: ${what}`);
+    };
+    if (s.nodeComponents.length !== nodeCount || nodeCount > miniTiles) {
+      bad("node count");
+    }
+    if (s.edges.length % 5 !== 0) bad("edge list");
+    if (s.clusters.length !== clustersX * clustersY) bad("cluster count");
+
+    const graph = new AbstractGraph(clusterSize, clustersX, clustersY);
+    const seenTiles = new Set<number>();
+    for (let id = 0; id < nodeCount; id++) {
+      const tile = s.nodeTiles[id];
+      if (tile >= miniTiles || seenTiles.has(tile)) bad(`node ${id} tile`);
+      seenTiles.add(tile);
+      graph._addNode({
+        id,
+        x: tile % mapWidth,
+        y: Math.floor(tile / mapWidth),
+        tile: tile as TileRef,
+        componentId: s.nodeComponents[id],
+      });
+    }
+    const edgeCount = s.edges.length / 5;
+    for (let id = 0; id < edgeCount; id++) {
+      const [nodeA, nodeB, cost, clusterX, clusterY] = s.edges.subarray(
+        id * 5,
+        id * 5 + 5,
+      );
+      if (
+        nodeA >= nodeB ||
+        nodeB >= nodeCount ||
+        cost < 1 ||
+        cost > clusterSize * clusterSize ||
+        clusterX >= clustersX ||
+        clusterY >= clustersY
+      ) {
+        bad(`edge ${id}`);
+      }
+      graph._addEdge({ id, nodeA, nodeB, cost, clusterX, clusterY });
+    }
+    s.clusters.forEach((nodeIds, key) => {
+      if (new Set(nodeIds).size !== nodeIds.length) bad(`cluster ${key}`);
+      for (const nodeId of nodeIds) {
+        if (nodeId >= nodeCount) bad(`cluster ${key} node`);
+      }
+      graph._setCluster(key, {
+        x: key % clustersX,
+        y: Math.floor(key / clustersX),
+        nodeIds: [...nodeIds],
+      });
+    });
+    graph._initPathCache();
+    const seenCache = new Set<number>();
+    for (const { index, path } of s.pathCache) {
+      if (
+        index >= edgeCount * 2 ||
+        seenCache.has(index) ||
+        path.length < 2 ||
+        path.length > clusterSize * clusterSize + 2 ||
+        path.some((t) => t >= miniTiles)
+      ) {
+        bad(`path cache entry ${index}`);
+      }
+      seenCache.add(index);
+      const edge = graph.getEdge(Math.floor(index / 2))!;
+      const from = index % 2 === 0 ? edge.nodeA : edge.nodeB;
+      const to = index % 2 === 0 ? edge.nodeB : edge.nodeA;
+      if (
+        path[0] !== graph.getNode(from)!.tile ||
+        path[path.length - 1] !== graph.getNode(to)!.tile
+      ) {
+        bad(`path cache entry ${index} endpoints`);
+      }
+      graph._pathCache[index] = Array.from(path) as TileRef[];
+    }
+    if (waterComponents !== null) graph.setWaterComponents(waterComponents);
+    return graph;
   }
 }
 

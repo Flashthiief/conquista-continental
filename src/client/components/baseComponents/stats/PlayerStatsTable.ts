@@ -12,8 +12,9 @@ import { translateText } from "../../../Utils";
 // Display order for the buildings table. Declared as a Record rather than a
 // bare array so `satisfies` fails compilation when a structure is added to
 // `otherUnits` without being placed here — a standalone type-level assertion
-// would trip no-unused-vars. "wshp" is the one deliberate omission: warships
-// are not buildings and have their own section below.
+// would trip no-unused-vars. Ships ("wshp" and the special naval units)
+// and land aircraft ("fght"/"bomb") are deliberate omissions: they are
+// not buildings. The airfield ("airf") is one.
 const BUILDING_ORDER = {
   city: 1,
   port: 2,
@@ -21,8 +22,12 @@ const BUILDING_ORDER = {
   defp: 4,
   silo: 5,
   saml: 6,
+  airf: 7,
 } as const satisfies Record<
-  Exclude<(typeof otherUnits)[number], "wshp">,
+  Exclude<
+    (typeof otherUnits)[number],
+    "wshp" | "subm" | "dstr" | "carr" | "mine" | "fght" | "bomb"
+  >,
   number
 >;
 
@@ -43,6 +48,13 @@ const UNIT_LABEL_KEYS = {
   saml: "unit_type.sam_launcher",
   silo: "unit_type.missile_silo",
   wshp: "unit_type.warship",
+  subm: "unit_type.submarine",
+  dstr: "unit_type.destroyer",
+  carr: "unit_type.aircraft_carrier",
+  mine: "unit_type.naval_mine",
+  airf: "unit_type.airfield",
+  fght: "unit_type.fighter",
+  bomb: "unit_type.bomber",
   abomb: "unit_type.atom_bomb",
   hbomb: "unit_type.hydrogen_bomb",
   mirv: "unit_type.mirv",

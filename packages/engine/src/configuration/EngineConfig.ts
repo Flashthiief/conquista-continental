@@ -25,13 +25,20 @@ import type { EngineUnitInfo, Game, Player, Unit } from "../game/Game";
 export interface AttackLogicInput {
   terrain: TerrainType;
   attackTroops: number;
-  attacker: { type: PlayerType; numTiles: number };
+  attacker: {
+    type: PlayerType;
+    numTiles: number;
+    /** General attack bonus in percent (fatia 4); absent = 0. */
+    generalAttackPercent?: number;
+  };
   /** null when attacking terra nullius. */
   defender: {
     type: PlayerType;
     numTiles: number;
     troops: number;
     isTraitor: boolean;
+    /** General defense bonus in percent (fatia 4); absent = 0. */
+    generalDefensePercent?: number;
     /** Defender is disconnected and on the attacker's team. */
     isDisconnectedTeammate: boolean;
   } | null;
@@ -355,10 +362,72 @@ export class EngineConfig extends Config {
           UnitType.Warship,
         );
       case UnitType.Port:
+        // Slight rise only (125k -> 150k, cap 1M -> 1.2M, Matheus
+        // 2026-12-29): the port is the economy/trade engine that
+        // funds everything else, so pricing it like a special
+        // would strangle the path to buying specials.
         return this.costWrapper(
-          (numUnits: number) => Math.min(1_000_000, pow2(numUnits) * 125_000),
+          (numUnits: number) => Math.min(1_200_000, pow2(numUnits) * 150_000),
           UnitType.Port,
           UnitType.Factory,
+        );
+      // Special units economy (Matheus 2026-12-29): specials are
+      // EXPENSIVE, like real life — strengthen the economy first
+      // with the originals (city/port/factory 125-150k, warship
+      // 250k, silo 1M, SAM 1.5M, atom 750k), no special spam, no
+      // attack-only focus. MIRV/nuclear stays the dearest ceiling
+      // (25M). Proportions follow the real world, compressed to
+      // game scale: naval mine (cheap expendable) 75k < carrier
+      // plane 500k < fighter 600k (F-35 ~US$100M) < destroyer 750k
+      // (Burke ~US$2.2B) < submarine 1.5M (SSN ~US$3.4B, 2x a
+      // destroyer) < bomber 2M (B-2/B-21 class) < carrier 10M
+      // (Ford ~US$13B, dearest hull but NOT endgame — Matheus:
+      // "senão ninguém usa"; 40% of a MIRV, mid-match reachable
+      // with a real economy) < MIRV 25M. Steps/caps keep fleets
+      // finite. Same price bots and player; bot reserves
+      // compressed in NationWarship/NationAirForce so specials
+      // arrive later without vanishing (simulation in report).
+      case UnitType.Destroyer:
+        return this.costWrapper(
+          (numUnits: number) => Math.min(3_000_000, (numUnits + 1) * 750_000),
+          UnitType.Destroyer,
+        );
+      case UnitType.Submarine:
+        return this.costWrapper(
+          (numUnits: number) => Math.min(6_000_000, (numUnits + 1) * 1_500_000),
+          UnitType.Submarine,
+        );
+      case UnitType.AircraftCarrier:
+        return this.costWrapper(
+          (numUnits: number) =>
+            Math.min(20_000_000, 10_000_000 + numUnits * 5_000_000),
+          UnitType.AircraftCarrier,
+        );
+      case UnitType.NavalMine:
+        return this.costWrapper(
+          (numUnits: number) => Math.min(450_000, (numUnits + 1) * 75_000),
+          UnitType.NavalMine,
+        );
+      // Airfield: a bit CHEAPER to build (200k, infrastructure you
+      // site early), but levelling it gets dearer every level —
+      // upgrade cost by level lives in GameTypes.airfieldUpgradeCost
+      // (400k/800k/1.6M/3.2M...), not this build curve.
+      case UnitType.Airfield:
+        return this.costWrapper(
+          (numUnits: number) => Math.min(3_200_000, pow2(numUnits) * 200_000),
+          UnitType.Airfield,
+        );
+      case UnitType.Fighter:
+        return this.costWrapper(
+          (numUnits: number) =>
+            Math.min(2_400_000, 600_000 + numUnits * 300_000),
+          UnitType.Fighter,
+        );
+      case UnitType.Bomber:
+        return this.costWrapper(
+          (numUnits: number) =>
+            Math.min(8_000_000, 2_000_000 + numUnits * 1_000_000),
+          UnitType.Bomber,
         );
       case UnitType.AtomBomb:
         return this.costWrapper(() => 750_000, UnitType.AtomBomb);
@@ -403,6 +472,7 @@ export class EngineConfig extends Config {
       case UnitType.MIRVWarhead:
       case UnitType.TradeShip:
       case UnitType.Train:
+      case UnitType.CarrierPlane:
         return () => 0n;
       default:
         assertNever(type);
@@ -593,12 +663,19 @@ export class EngineConfig extends Config {
     // tile) scales a cost made of a base plus the defender's troop density
     // (packed land is expensive, spread-thin land is cheap).
     const troopRatio = defender.troops / attackTroops;
+    // General bonuses (fatia 4), already capped in General.ts: a
+    // stronger attacking general loses fewer troops per tile, a
+    // stronger defending general makes each tile costlier and slower.
+    const generalAttack = 1 + (attacker.generalAttackPercent ?? 0) / 100;
+    const generalDefense = 1 + (defender.generalDefensePercent ?? 0) / 100;
     const attackerTroopLoss =
-      mag *
-      traitorLossMod *
-      within(troopRatio, CHEAPEST_TROOP_RATIO, 2) *
-      (ATTACKER_LOSS_BASE * largeAttackerBonus * largeDefenderBonus +
-        ATTACKER_LOSS_PER_DENSITY * defenderTroopLoss);
+      ((mag *
+        traitorLossMod *
+        within(troopRatio, CHEAPEST_TROOP_RATIO, 2) *
+        (ATTACKER_LOSS_BASE * largeAttackerBonus * largeDefenderBonus +
+          ATTACKER_LOSS_PER_DENSITY * defenderTroopLoss)) /
+        generalAttack) *
+      generalDefense;
 
     // Speed: a tile's cost in tick-fractions grows with how outnumbered the
     // attack is. Floored at 0.82 below parity (overwhelming stacks land ~18%
@@ -615,12 +692,14 @@ export class EngineConfig extends Config {
       attackerTroopLoss,
       defenderTroopLoss,
       tickFraction:
-        (speedCost *
+        ((speedCost *
           tileCost *
           largeAttackerSpeedBonus *
           largeDefenderBonus *
           traitorCostMod) /
-        input.borderSize,
+          input.borderSize /
+          generalAttack) *
+        generalDefense,
     };
   }
 

@@ -33,8 +33,10 @@ import type {
   SnapshotReader,
   SnapshotWriter,
 } from "../snapshot/SnapshotContext";
+import { NationAirForceBehavior } from "./nation/NationAirForceBehavior";
 import { NationAllianceBehavior } from "./nation/NationAllianceBehavior";
 import { NationAttackBehavior } from "./nation/NationAttackBehavior";
+import { NationDiplomacyBehavior } from "./nation/NationDiplomacyBehavior";
 import { NationEmojiBehavior } from "./nation/NationEmojiBehavior";
 import { NationMIRVBehavior } from "./nation/NationMIRVBehavior";
 import { NationNukeBehavior } from "./nation/NationNukeBehavior";
@@ -53,7 +55,9 @@ export class NationExecution implements Execution {
   private mirvBehavior!: NationMIRVBehavior;
   private attackBehavior!: NationAttackBehavior;
   private allianceBehavior!: NationAllianceBehavior;
+  private diplomacyBehavior!: NationDiplomacyBehavior;
   private warshipBehavior!: NationWarshipBehavior;
+  private airForceBehavior!: NationAirForceBehavior;
   private nukeBehavior!: NationNukeBehavior;
   private structureBehavior!: NationStructureBehavior;
   private mg: Game;
@@ -262,9 +266,12 @@ export class NationExecution implements Execution {
     this.updateRelationsFromEmbargos();
     this.allianceBehavior.handleAllianceRequests();
     this.allianceBehavior.handleAllianceExtensionRequests();
+    this.diplomacyBehavior.handleDiplomacy();
     this.mirvBehavior.considerMIRV();
     this.structureBehavior.handleStructures();
     this.warshipBehavior.maybeSpawnWarship();
+    this.warshipBehavior.maybeSpawnSpecialUnits();
+    this.airForceBehavior.maybeSpawnAirForce();
     this.handleEmbargoesToHostileNations();
     this.attackBehavior.maybeAttack();
     this.warshipBehavior.counterWarshipInfestation();
@@ -296,11 +303,18 @@ export class NationExecution implements Execution {
       this.player,
       this.emojiBehavior,
     );
+    this.diplomacyBehavior = new NationDiplomacyBehavior(this.mg, this.player);
     this.warshipBehavior = new NationWarshipBehavior(
       this.random,
       this.mg,
       this.player,
       this.emojiBehavior,
+      this.structureBehavior,
+    );
+    this.airForceBehavior = new NationAirForceBehavior(
+      this.random,
+      this.mg,
+      this.player,
       this.structureBehavior,
     );
     this.attackBehavior = new NationAttackBehavior(
@@ -362,6 +376,9 @@ export class NationExecution implements Execution {
     const others = this.mg.players().filter((p) => p.id() !== player.id());
 
     others.forEach((other: Player) => {
+      // Diplomatic embargoes already moved relations in the diplomacy
+      // layer; do not double-count them here.
+      if (this.mg.hasDiplomaticEmbargo(other, player)) return;
       const embargoMalus = -20;
       if (
         other.hasManualEmbargoAgainst(player) &&
@@ -413,6 +430,9 @@ export class NationExecution implements Execution {
       } else if (
         player.relation(other) >= Relation.Neutral &&
         player.hasEmbargoAgainst(other) &&
+        // A diplomatic embargo is lifted by diplomacy (peace, treaty,
+        // alliance, interest), not by this relation heuristic.
+        !this.mg.hasDiplomaticEmbargo(player, other) &&
         difficulty !== Difficulty.Hard &&
         difficulty !== Difficulty.Impossible
       ) {
@@ -420,6 +440,7 @@ export class NationExecution implements Execution {
       } else if (
         player.relation(other) >= Relation.Friendly &&
         player.hasEmbargoAgainst(other) &&
+        !this.mg.hasDiplomaticEmbargo(player, other) &&
         difficulty !== Difficulty.Impossible
       ) {
         player.stopEmbargo(other);
@@ -459,7 +480,9 @@ export class NationExecution implements Execution {
             emoji: this.emojiBehavior.snapshot(w),
             mirv: this.mirvBehavior.snapshot(w),
             alliance: this.allianceBehavior.snapshot(w),
+            diplomacy: this.diplomacyBehavior.snapshot(w),
             warship: this.warshipBehavior.snapshot(w),
+            air: this.airForceBehavior.snapshot(w),
             attack: this.attackBehavior.snapshot(w),
             nuke: this.nukeBehavior.snapshot(w),
             structure: this.structureBehavior.snapshot(w),
@@ -501,14 +524,28 @@ export class NationExecution implements Execution {
     const emoji = shell(NationEmojiBehavior);
     const mirv = shell(NationMIRVBehavior);
     const alliance = shell(NationAllianceBehavior);
+    const diplomacy = shell(NationDiplomacyBehavior);
     const warship = shell(NationWarshipBehavior);
+    const air = shell(NationAirForceBehavior);
     const attack = shell(NationAttackBehavior);
     const nuke = shell(NationNukeBehavior);
     const structure = shell(NationStructureBehavior);
     emoji.restoreSnapshot(b.emoji, r, random, player);
     mirv.restoreSnapshot(b.mirv, r, random, player, emoji);
     alliance.restoreSnapshot(b.alliance, r, random, player, emoji);
+    if (b.diplomacy !== null) {
+      diplomacy.restoreSnapshot(b.diplomacy, r, player);
+    } else {
+      // Snapshot from before fatia 3: no cooldowns to restore.
+      diplomacy.restoreSnapshot({ v: 1, d: { cooldowns: [] } }, r, player);
+    }
     warship.restoreSnapshot(b.warship, r, random, player, emoji, structure);
+    if (b.air !== null) {
+      air.restoreSnapshot(b.air, r, random, player, structure);
+    } else {
+      // Snapshot from before the land air force: stateless, fresh.
+      air.restoreSnapshot({ v: 1, d: {} }, r, random, player, structure);
+    }
     attack.restoreSnapshot(
       b.attack,
       r,
@@ -523,7 +560,9 @@ export class NationExecution implements Execution {
     this.emojiBehavior = emoji;
     this.mirvBehavior = mirv;
     this.allianceBehavior = alliance;
+    this.diplomacyBehavior = diplomacy;
     this.warshipBehavior = warship;
+    this.airForceBehavior = air;
     this.attackBehavior = attack;
     this.nukeBehavior = nuke;
     this.structureBehavior = structure;
@@ -552,7 +591,9 @@ const NationStateSchema = z.object({
       emoji: VersionedSchema,
       mirv: VersionedSchema,
       alliance: VersionedSchema,
+      diplomacy: VersionedSchema.nullable(),
       warship: VersionedSchema,
+      air: VersionedSchema.nullable(),
       attack: VersionedSchema,
       nuke: VersionedSchema,
       structure: VersionedSchema,
@@ -563,7 +604,20 @@ type NationState = z.infer<typeof NationStateSchema>;
 
 export const NationExecutionSnapshot = execSnapshotType({
   name: "Nation",
-  version: 1,
+  version: 3,
+  migrations: {
+    // v1 had no diplomacy-behavior cooldowns (fatia 3).
+    1: (d) => ({
+      ...d,
+      behaviors:
+        d.behaviors === null ? null : { ...d.behaviors, diplomacy: null },
+    }),
+    // v2 had no land-air-force behavior (2026-12-29).
+    2: (d) => ({
+      ...d,
+      behaviors: d.behaviors === null ? null : { ...d.behaviors, air: null },
+    }),
+  },
   schema: NationStateSchema,
   cls: () => NationExecution,
 });

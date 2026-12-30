@@ -127,7 +127,11 @@ describe("mobile UnitDisplay layout", () => {
       expect(grid?.classList.contains("lg:auto-cols-max")).toBe(true);
       expect(grid?.classList.contains("side-bar:grid-flow-row")).toBe(true);
       expect(grid?.classList.contains("side-bar:grid-cols-1")).toBe(true);
-      expect(grid?.children).toHaveLength(10);
+      // 10 classic buildables + 3 special naval units + 3 land air
+      // force (airfield/fighter/bomber, 29/12). The naval mine left
+      // the build bar in the 28/12 naval-rules round: destroyers
+      // plant mines, ports no longer build them.
+      expect(grid?.children).toHaveLength(16);
     } finally {
       display.remove();
     }
@@ -1641,8 +1645,22 @@ describe("UnitDisplay tiles", () => {
   test("shows a count for buildings and warships, none for bombs", async () => {
     const { display } = makeDisplay();
     try {
-      // With a port and a silo, so no tile shows a lock in place of its count.
-      (display.game.myPlayer() as any).units = () => [{}];
+      // With a port, a silo and an airfield with a free slot, so no
+      // tile shows a lock in place of its count.
+      (display.game.myPlayer() as any).units = (type: UnitType) =>
+        type === UnitType.Airfield
+          ? [
+              {
+                isActive: () => true,
+                level: () => 1,
+                warshipStateOrUndefined: () => ({
+                  aircraftAssigned: 0,
+                  aircraftCapacity: 1,
+                }),
+                isUnderConstruction: () => false,
+              },
+            ]
+          : [{}];
       display.requestUpdate();
       await display.updateComplete;
 
@@ -1876,7 +1894,8 @@ describe("why a unit cannot be built", () => {
       display.requestUpdate();
       await display.updateComplete;
       expect(player.gold).toHaveBeenCalledTimes(1);
-      expect(player.units).toHaveBeenCalledTimes(2);
+      // Silo, port and airfield (the fighter/bomber slot check).
+      expect(player.units).toHaveBeenCalledTimes(3);
     } finally {
       display.remove();
     }
