@@ -64,6 +64,21 @@ void main() {
     float(FIGHTER_QUAD_SCALE_X100) / 100.0,
     isFighter
   );
+  // Bomber/carrier plane: smaller than capital ship hulls (feedback
+  // 2026-12-30: planes read gigantic at the full special scale). The
+  // carrier plane sprite is half-size in its cell, so it shrinks less.
+  float isBomber = step(abs(atlasCol - float(BOMBER_COL)), 0.5);
+  float isCarrierPlane = step(abs(atlasCol - float(CARRIER_PLANE_COL)), 0.5);
+  specialScale = mix(
+    specialScale,
+    float(PLANE_QUAD_SCALE_X100) / 100.0,
+    isBomber
+  );
+  specialScale = mix(
+    specialScale,
+    float(CARRIER_PLANE_QUAD_SCALE_X100) / 100.0,
+    isCarrierPlane
+  );
   float quadScale = scale * mix(1.0, specialScale, isSpecial);
 
   // UNIT_SIZE is in world-space tiles — no zoom division needed.

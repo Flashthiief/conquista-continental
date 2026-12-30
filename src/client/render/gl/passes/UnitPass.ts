@@ -166,10 +166,24 @@ export const NAVAL_MINE_QUAD_SCALE = 0.8;
  *  well over a warship's ≈0.85 and a trade ship's ≈0.38. */
 export const SPECIAL_QUAD_SCALE = 2.4;
 /** Fighter quad scale: smaller/agiler than the capital specials — its
- *  sprite spans ~28px of the 37px cell, so the airframe reads ~1.5×
- *  unitSize against the bomber's ~2.0 at SPECIAL_QUAD_SCALE. Mirrored
- *  in unit.vert.glsl via the FIGHTER_QUAD_SCALE_X100 define. */
-export const FIGHTER_QUAD_SCALE = 2.0;
+ *  sprite spans ~28px of the 37px cell. Reduced 2.0→1.3 (feedback
+ *  2026-12-30: planes read gigantic/disproportionate vs ships), so the
+ *  airframe reads ~1.0×unitSize, still legible/clickable. Mirrored in
+ *  unit.vert.glsl via the FIGHTER_QUAD_SCALE_X100 define. */
+export const FIGHTER_QUAD_SCALE = 1.3;
+/** Bomber quad scale: was SPECIAL_QUAD_SCALE 2.4 (same as destroyer/
+ *  carrier hulls — feedback 2026-12-30: planes gigantic; its 33px
+ *  wingspan read ~2.1×unitSize). 1.55 is ~35% smaller (~1.4×unitSize),
+ *  still the biggest plane. Mirrored via PLANE_QUAD_SCALE_X100. */
+export const PLANE_QUAD_SCALE = 1.55;
+/** Carrier-plane quad scale: its sprite is only 15px in the 37px cell,
+ *  so it already read ~1.0×unitSize at 2.4; 2.0 (~0.8×unitSize, -17%)
+ *  shrinks it without making it vanish next to its carrier. */
+export const CARRIER_PLANE_QUAD_SCALE = 2.0;
+
+/** Atlas columns of the bomber and carrier plane (plane scale above). */
+const BOMBER_COL = UNIT_ORDER.indexOf(UT_BOMBER);
+const CARRIER_PLANE_COL = UNIT_ORDER.indexOf(UT_CARRIER_PLANE);
 
 // ---------------------------------------------------------------------------
 // Instance data layout
@@ -488,8 +502,14 @@ export class UnitPass {
         SPECIAL_FIRST_COL,
         NAVAL_MINE_COL,
         FIGHTER_COL,
+        BOMBER_COL,
+        CARRIER_PLANE_COL,
         NAVAL_MINE_QUAD_SCALE_X100: Math.round(NAVAL_MINE_QUAD_SCALE * 100),
         FIGHTER_QUAD_SCALE_X100: Math.round(FIGHTER_QUAD_SCALE * 100),
+        PLANE_QUAD_SCALE_X100: Math.round(PLANE_QUAD_SCALE * 100),
+        CARRIER_PLANE_QUAD_SCALE_X100: Math.round(
+          CARRIER_PLANE_QUAD_SCALE * 100,
+        ),
         SPECIAL_QUAD_SCALE_X100: Math.round(SPECIAL_QUAD_SCALE * 100),
       }),
       shaderSrc(unitFragSrc, {
