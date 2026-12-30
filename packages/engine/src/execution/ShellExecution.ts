@@ -161,7 +161,24 @@ export class ShellExecution implements Execution {
       );
     }
 
-    return Math.round((baseDamage / 250) * damageMultiplier);
+    let shellDamage = Math.round((baseDamage / 250) * damageMultiplier);
+
+    // Coast Guard balance (Matheus 2026-12-30): the small patrol
+    // ship's gun should not chew through a real warship. Against a
+    // destroyer it deals 40% damage (80-120 per shell, was
+    // 200-300) and against a carrier 50% (100-150); numbers still
+    // threaten, one hull does not. Defense-post shells and every
+    // other target (merchant, transport, land, aircraft) are
+    // unchanged.
+    if (this.ownerUnit.type() === UnitType.Warship) {
+      if (this.target.type() === UnitType.Destroyer) {
+        shellDamage = Math.round((shellDamage * 40) / 100);
+      } else if (this.target.type() === UnitType.AircraftCarrier) {
+        shellDamage = Math.round((shellDamage * 50) / 100);
+      }
+    }
+
+    return shellDamage;
   }
 
   public getEffectOnTargetForTesting(): number {
