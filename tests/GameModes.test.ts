@@ -14,8 +14,8 @@ import {
 } from "../src/client/GameModes";
 
 describe("official modes", () => {
-  it("has the Warfront Diplomacy name in one place", () => {
-    expect(GAME_NAME).toBe("Warfront Diplomacy");
+  it("has the Diplomacy of War name in one place", () => {
+    expect(GAME_NAME).toBe("Diplomacy of War");
   });
 
   it("offers quick battle, conquest as the main mode, and a coming-soon campaign", () => {

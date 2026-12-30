@@ -1631,7 +1631,7 @@
   "main": {
     "account": "Conta",
     "clans": "Clãs",
-    "copyright": "© Warfront Diplomacy",
+    "copyright": "© Diplomacy of War",
     "create": "Criar Sala",
     "discord_avatar_alt": "Avatar do perfil do Discord",
     "github": "GitHub",
@@ -1653,7 +1653,7 @@
     "solo": "Solo",
     "store": "Loja",
     "terms_of_service": "Termos de Serviço",
-    "title": "Warfront Diplomacy",
+    "title": "Diplomacy of War",
     "troubleshooting": "Solução de problemas",
     "tutorial": "Tutorial",
     "user_avatar_alt": "Avatar de {username}",
@@ -1924,7 +1924,7 @@
   },
   "news_box": {
     "dismiss": "Ignorar",
-    "firefox_warning": "O Warfront Diplomacy não performa bem com navegadores baseados em Firefox\n(https://simple.wikipedia.org/wiki/Web_browsers_based_on_Firefox). Recomendamos que você utilize um navegador baseado no Chromium\n(https://en.wikipedia.org/wiki/Chromium_(web_browser)#Browsers_based_on_Chromium) para um melhor desempenho.",
+    "firefox_warning": "O Diplomacy of War não performa bem com navegadores baseados em Firefox\n(https://simple.wikipedia.org/wiki/Web_browsers_based_on_Firefox). Recomendamos que você utilize um navegador baseado no Chromium\n(https://en.wikipedia.org/wiki/Chromium_(web_browser)#Browsers_based_on_Chromium) para um melhor desempenho.",
     "go_to_item": "Ir para o item {num}",
     "news": "NOTÍCIAS",
     "tournament": "TORNEIO",

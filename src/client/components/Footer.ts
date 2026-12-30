@@ -63,7 +63,7 @@ export class Footer extends LitElement {
             class="hover:text-white transition-colors"
           ></a>
         </div>
-        <!-- AGPL credit: Warfront Diplomacy is built on OpenFront. Kept
+        <!-- AGPL credit: Diplomacy of War is built on OpenFront. Kept
              small in the footer; the link is the upstream source. -->
         <p class="px-4 text-center text-[11px] text-white/35">
           ${translateText("home_modes.credit")} ·

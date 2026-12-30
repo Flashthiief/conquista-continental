@@ -3,7 +3,7 @@ import { customElement, property } from "lit/decorators.js";
 import { GAME_NAME } from "../GameModes";
 
 /**
- * Warfront Diplomacy wordmark: a treaty-diamond mark (two facing chevrons
+ * Diplomacy of War wordmark: a treaty-diamond mark (two facing chevrons
  * inside a diamond — fronts meeting at a negotiating table) plus plain
  * text. Inline SVG + system fonts only: no image download, nothing heavy
  * for low-memory PCs, and no portrait/mascot.
@@ -43,17 +43,17 @@ export class WarfrontLogo extends LitElement {
           bar
             ? html`<span
                 class="whitespace-nowrap text-[15px] font-extrabold uppercase tracking-[0.14em] text-[#ece5d3]"
-                >Warfront
-                <span class="font-semibold text-[#c9a86a]">Diplomacy</span>
+                >Diplomacy
+                <span class="font-semibold text-[#c9a86a]">of War</span>
               </span>`
             : html`<span class="flex flex-col items-start leading-none">
                 <span
                   class="text-[19px] font-extrabold uppercase tracking-[0.18em] text-[#ece5d3]"
-                  >Warfront</span
+                  >Diplomacy</span
                 >
                 <span
                   class="mt-1 text-[11px] font-semibold uppercase tracking-[0.42em] text-[#c9a86a]"
-                  >Diplomacy</span
+                  >of War</span
                 >
               </span>`
         }

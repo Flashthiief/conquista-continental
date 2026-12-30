@@ -1,4 +1,4 @@
-# Conquista Continental (nome provisório)
+# Diplomacy of War (nome provisório)
 
 Fork do [OpenFrontIO](https://github.com/openfrontio/OpenFrontIO) com
 diplomacia forte em tempo real (declaração de guerra com aviso, tratados,
