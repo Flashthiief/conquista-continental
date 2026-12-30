@@ -27,7 +27,7 @@ interface ActiveFx extends CombatFxEvent {
 
 // x1,y1,x2,y2, startMs,durationMs,kind,size, seed
 const FLOATS_PER_INSTANCE = 9;
-const MAX_ACTIVE = 1400;
+const MAX_ACTIVE = 2600;
 
 export class CombatFxPass {
   private program: WebGLProgram;
@@ -136,9 +136,23 @@ export class CombatFxPass {
       this.active.push({ ...e, startMs: nowMs + e.delayMs });
     }
     if (this.active.length > MAX_ACTIVE) {
-      // Drop the oldest ambient effects first; combat was queued first
-      // within each tick, so trimming from the front keeps the newest.
-      this.active.splice(0, this.active.length - MAX_ACTIVE);
+      // Drop ambient effects (wake/smoke/contrail/route) first, then
+      // the oldest of the rest. Trimming from the front used to cut
+      // torpedoes mid-flight in a busy battle — hundreds of wakes
+      // queued after them pushed the buffer over the cap and the
+      // torpedo vanished before reaching the hull (30/12).
+      const ambient = new Set([3, 5, 6, 9]); // smoke/contrail/route/wake
+      let excess = this.active.length - MAX_ACTIVE;
+      this.active = this.active.filter((fx) => {
+        if (excess > 0 && ambient.has(fx.kind)) {
+          excess--;
+          return false;
+        }
+        return true;
+      });
+      if (this.active.length > MAX_ACTIVE) {
+        this.active.splice(0, this.active.length - MAX_ACTIVE);
+      }
     }
   }
 

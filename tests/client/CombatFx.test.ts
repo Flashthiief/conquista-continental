@@ -384,10 +384,12 @@ describe("destroyer torpedo flight (29/12 noite: some antes de conectar)", () =>
     );
     const torpedo = events.find((e) => e.kind === CombatFxKind.Torpedo);
     const boom = events.find((e) => e.kind === CombatFxKind.Explosion);
-    // 75 tiles: old clamp crossed it in 620ms and popped out.
-    expect(torpedo!.durationMs).toBeGreaterThanOrEqual(1000);
+    // 75 tiles: old clamp crossed it in 620ms and popped out;
+    // 16ms/tile (1.25s) still vanished at low fps (30/12).
+    expect(torpedo!.durationMs).toBeGreaterThanOrEqual(2000);
+    expect(torpedo!.size).toBeGreaterThanOrEqual(4);
     expect(boom!.delayMs).toBeLessThan(torpedo!.durationMs);
-    expect(boom!.delayMs).toBeGreaterThan(800);
+    expect(boom!.delayMs).toBeGreaterThan(1600);
   });
 
   test("lag-batched displacement does not overshoot the lead", () => {

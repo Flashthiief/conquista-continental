@@ -150,13 +150,15 @@ export const MAX_COMBAT_FX_PER_TICK = 420;
 export const TORPEDO_ARRIVAL_FRACTION = 1 / 1.18;
 
 /**
- * Synthesized torpedo flight time. 16ms/tile with a floor/cap so a
- * max-range shot (75 tiles) is a readable ~1.2s run instead of the
- * old clamp(dist * 11, 260, 620), which crossed 75 tiles in 620ms
- * and popped out before the eye could follow it to the hull.
+ * Synthesized torpedo flight time. 30ms/tile with a floor/cap so a
+ * max-range shot (75 tiles) is a readable ~2.25s run the eye can
+ * follow to the hull. The 16ms/tile / 1.25s cap from 29/12 noite
+ * still read on Matheus's 4GB PC as "só dá o primeiro hit e some"
+ * (30/12): at low frame rates a 1.25s flight is a handful of
+ * frames and the head jumps most of the way between them.
  */
 export function torpedoFlightMs(distTiles: number): number {
-  return clamp(distTiles * 16, 420, 1250);
+  return clamp(distTiles * 30, 900, 2400);
 }
 
 const clamp = (v: number, lo: number, hi: number) =>
@@ -326,9 +328,10 @@ export class CombatFxDetector {
             const sy = a.y + (vy - a.y) * t;
             const flight = torpedoFlightMs(dist * (1 - t));
             const arrival = flight * TORPEDO_ARRIVAL_FRACTION;
-            const lx = vx + velX * (arrival / 100);
-            const ly = vy + velY * (arrival / 100);
-            push(CombatFxKind.Torpedo, sx, sy, lx, ly, 0, flight, 2.6);
+            const lead = Math.min(arrival / 100, 10 / Math.max(Math.hypot(velX, velY), 0.001));
+            const lx = vx + velX * lead;
+            const ly = vy + velY * lead;
+            push(CombatFxKind.Torpedo, sx, sy, lx, ly, 0, flight, 4.4);
             explosionAt(lx, ly, arrival, boomSize);
             return;
           }
@@ -345,9 +348,10 @@ export class CombatFxDetector {
               // mistook it for a moving enemy mine).
               const flight = torpedoFlightMs(dist);
               const arrival = flight * TORPEDO_ARRIVAL_FRACTION;
-              const lx = vx + velX * (arrival / 100);
-              const ly = vy + velY * (arrival / 100);
-              push(CombatFxKind.Torpedo, a.x, a.y, lx, ly, 0, flight, 2.4);
+              const lead = Math.min(arrival / 100, 10 / Math.max(Math.hypot(velX, velY), 0.001));
+              const lx = vx + velX * lead;
+              const ly = vy + velY * lead;
+              push(CombatFxKind.Torpedo, a.x, a.y, lx, ly, 0, flight, 4.2);
               explosionAt(lx, ly, arrival, boomSize * 0.8);
             }
             return;

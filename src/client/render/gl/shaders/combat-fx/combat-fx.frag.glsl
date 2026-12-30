@@ -63,7 +63,10 @@ void main() {
     // discarded, so a head that only reaches the target at t=1
     // never visibly connects — it vanished just short of the hull.
     float prog = min(1.0, t * 1.18);
-    float head = len * (prog * prog * 0.25 + prog * 0.75);
+    // Constant speed (30/12): the old quadratic ease crawled for
+    // the first third of the flight then rushed the hull, so at
+    // low fps the torpedo seemed to sit, jump and vanish.
+    float head = len * prog;
     float bodyLen = eff * 3.2;
     float bodyAlong = clamp(along, head - bodyLen, head);
     float bodyDist = length(vec2(along - bodyAlong, perp));
@@ -82,7 +85,7 @@ void main() {
       // Animated bubble dashes down the centre line.
       float bubbles = 0.55 + 0.45 * sin(along * 1.7 - uNowMs * 0.025 + vSeed * 40.0);
       float centre = disc(abs(perp), lineW * 0.1, lineW * 0.34) * bubbles;
-      wake = fade * (foam * 0.4 + centre * 0.65);
+      wake = fade * (foam * 0.65 + centre * 0.95);
     }
     // Bow ripple at the nose.
     float noseDist = length(vec2(along - head, perp));
