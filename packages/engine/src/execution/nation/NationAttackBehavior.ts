@@ -36,7 +36,10 @@ import { DonateTroopsExecution } from "../DonateTroopExecution";
 import { TransportShipExecution } from "../TransportShipExecution";
 import { AiAttackBehavior, BoatRoute } from "../utils/AiAttackBehavior";
 import { planBotAttacks, walledInBots } from "./BotAnnexation";
-import { warTargetScore } from "./DiplomacyStrategy";
+import {
+  reputationThreatMultiplier,
+  warTargetScore,
+} from "./DiplomacyStrategy";
 import { NationAllianceBehavior } from "./NationAllianceBehavior";
 import {
   EMOJI_ASSIST_ACCEPT,
@@ -1372,10 +1375,19 @@ export class NationAttackBehavior extends AiAttackBehavior {
         n.isPlayer() &&
         n !== ignore &&
         !this.player.isFriendly(n) &&
-        n.type() !== PlayerType.Bot &&
-        n.troops() > maxNeighborTroops
+        n.type() !== PlayerType.Bot
       ) {
-        maxNeighborTroops = n.troops();
+        // Armed posture (slice C, item 6): a known aggressor's
+        // troops weigh heavier, so more of ours stay home facing
+        // them instead of marching off elsewhere.
+        const threat =
+          n.troops() *
+          (this.game.config().strongDiplomacy()
+            ? reputationThreatMultiplier(n)
+            : 1);
+        if (threat > maxNeighborTroops) {
+          maxNeighborTroops = threat;
+        }
       }
     }
 

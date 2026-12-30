@@ -68,6 +68,7 @@ export function unitStateFromUpdate(u: UnitUpdate): UnitState {
     level: u.level,
     veterancy: u.warshipState?.veterancy ?? 0,
     lastCombatTick: u.warshipState?.lastCombatTick ?? -10000,
+    weaponReadyTick: u.warshipState?.weaponReadyTick,
     defensiveLineAnchor: u.warshipState?.defensiveLineAnchor,
     dockedAircraft:
       (u.unitType === "Fighter" ||
@@ -110,6 +111,7 @@ export function applyUnitUpdateInPlace(target: UnitState, u: UnitUpdate): void {
   target.level = u.level;
   target.veterancy = u.warshipState?.veterancy ?? 0;
   target.lastCombatTick = u.warshipState?.lastCombatTick ?? -10000;
+  target.weaponReadyTick = u.warshipState?.weaponReadyTick;
   target.defensiveLineAnchor = u.warshipState?.defensiveLineAnchor;
   target.dockedAircraft =
     (u.unitType === "Fighter" ||

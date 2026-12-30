@@ -75,6 +75,11 @@ import type {
  *   Never a submarine (only destroyer/submarine torpedoes hurt
  *   one), never a missile in flight. SAM hitkill inside its
  *   radius, destroyer AA and enemy fighters are its counters.
+ * - Airfield inside enemy SAM range (slice B): docked planes do
+ *   not auto-launch to attack (bomber auto sortie/front scramble,
+ *   fighter ronda/intruder intercept) — they wait on the ground,
+ *   where SAMs cannot target them. Ordered sorties, bomber escort
+ *   and the fighter AtomBomb scramble still launch.
  * - Every shot at a real player goes through the diplomacy gate
  *   (birth shield, declaration + 60s warning, betrayal exposure),
  *   exactly like the special naval weapons. Allies/teammates are
@@ -91,6 +96,8 @@ import type {
 
 const GATE_RETRY_TICKS = 50;
 const PATROL_WANDER_RADIUS = 45;
+/** How often a docked plane re-checks enemy SAM cover over home. */
+const SAM_HOLD_RESCAN_TICKS = 10;
 /** Fighter returns to repair at or below this health. */
 const FIGHTER_REPAIR_HEALTH = 150;
 const FIGHTER_REPAIR_TICKS = 100; // 10s docked
@@ -208,6 +215,12 @@ abstract class AircraftExecution implements Execution {
   protected patrolUntilTick = 0;
   protected scrambleTargetId: number | undefined;
   protected lastEscortWarnTick = -10_000;
+  /** Cached enemy-SAM-over-home check (slice B), re-scanned every
+   *  SAM_HOLD_RESCAN_TICKS so docked planes do not sweep a
+   *  150-tile radius every tick. Snapshotted with the aircraft. */
+  private samHoldCheckTick = -10_000;
+  private samHoldHomeId: number | undefined;
+  private samHold = false;
 
   constructor(
     protected readonly unitType: AircraftType,
@@ -416,6 +429,55 @@ abstract class AircraftExecution implements Execution {
     return (this.mg.ticks() + this.unit.id()) % period === 0;
   }
 
+  /**
+   * True when an enemy SAM's radius covers the home airfield
+   * (pack 30/12, slice B). Docked planes are safe on the ground
+   * but a SAM hitkills anything airborne inside its radius, so
+   * taking off from a covered airfield on an AUTOMATIC sortie is
+   * suicide: docked planes hold and wait instead. Ordered
+   * sorties still obey the player, escort still follows an
+   * ordered bomber, and a fighter's AtomBomb scramble still
+   * launches (defence of the base itself). Enemy = not own and
+   * not friendly (ally/teammate SAMs never hold our planes);
+   * range is the SAM's live dynamicSamRange, the same radius its
+   * anti-plane missiles use.
+   */
+  protected homeUnderEnemySam(home: Unit | undefined): boolean {
+    if (home === undefined) return false;
+    if (
+      this.samHoldHomeId === home.id() &&
+      this.mg.ticks() - this.samHoldCheckTick < SAM_HOLD_RESCAN_TICKS
+    ) {
+      return this.samHold;
+    }
+    const owner = this.unit.owner();
+    const config = this.mg.config();
+    let covered = false;
+    for (const { unit: sam, distSquared } of this.mg.nearbyUnits(
+      home.tile(),
+      config.maxSamRange(),
+      [UnitType.SAMLauncher],
+    )) {
+      if (
+        !sam.isActive() ||
+        sam.isUnderConstruction() ||
+        sam.owner() === owner ||
+        owner.isFriendly(sam.owner())
+      ) {
+        continue;
+      }
+      const range = config.dynamicSamRange(sam, this.mg.ticks());
+      if (distSquared <= range * range) {
+        covered = true;
+        break;
+      }
+    }
+    this.samHoldCheckTick = this.mg.ticks();
+    this.samHoldHomeId = home.id();
+    this.samHold = covered;
+    return covered;
+  }
+
   /** Nearest hostile unit of the given types around a center tile. */
   protected findTargetAround(
     center: TileRef,
@@ -552,6 +614,9 @@ abstract class AircraftExecution implements Execution {
       patrolUntilTick: this.patrolUntilTick,
       scrambleTargetId: this.scrambleTargetId ?? null,
       lastEscortWarnTick: this.lastEscortWarnTick,
+      samHoldCheckTick: this.samHoldCheckTick,
+      samHoldHomeId: this.samHoldHomeId ?? null,
+      samHold: this.samHold,
     };
   }
 
@@ -580,6 +645,9 @@ abstract class AircraftExecution implements Execution {
     this.patrolUntilTick = s.patrolUntilTick;
     this.scrambleTargetId = s.scrambleTargetId ?? undefined;
     this.lastEscortWarnTick = s.lastEscortWarnTick;
+    this.samHoldCheckTick = s.samHoldCheckTick ?? -10_000;
+    this.samHoldHomeId = s.samHoldHomeId ?? undefined;
+    this.samHold = s.samHold ?? false;
   }
 
   abstract snapshot(w: SnapshotWriter): ExecRecord;
@@ -603,6 +671,10 @@ const AircraftStateSchema = z.object({
   patrolUntilTick: zInt().default(0),
   scrambleTargetId: zInt().nullable().default(null),
   lastEscortWarnTick: zInt().default(-10_000),
+  // Optional so snapshots from before the SAM hold (slice B) restore.
+  samHoldCheckTick: zInt().optional(),
+  samHoldHomeId: zInt().nullable().optional(),
+  samHold: z.boolean().optional(),
 });
 type AircraftState = z.infer<typeof AircraftStateSchema>;
 
@@ -768,13 +840,24 @@ export class FighterExecution extends AircraftExecution {
           [...Aircraft.types],
           config.fighterPatrolRange(),
         );
-        if (intruder !== undefined || this.orderedTarget() !== undefined) {
+        // Slice B: under enemy SAM cover the fighter does not
+        // auto-launch to attack (intruder intercept / ronda below)
+        // — it waits on the ground. The AtomBomb scramble above,
+        // escort and an ordered target still launch.
+        if (
+          this.orderedTarget() !== undefined ||
+          (intruder !== undefined && !this.homeUnderEnemySam(home))
+        ) {
           this.phase = "patrol";
           this.patrolUntilTick = this.mg.ticks() + FIGHTER_RONDA_TICKS;
           return;
         }
       }
-      if (this.mg.ticks() >= this.readyTick && home !== undefined) {
+      if (
+        this.mg.ticks() >= this.readyTick &&
+        home !== undefined &&
+        !this.homeUnderEnemySam(home)
+      ) {
         // Ronda: out on patrol, back to refuel, out again.
         this.phase = "patrol";
         this.patrolUntilTick = this.mg.ticks() + FIGHTER_RONDA_TICKS;
@@ -1227,6 +1310,10 @@ export class BomberExecution extends AircraftExecution {
     if (
       strikeTile === undefined &&
       this.orderedTarget() === undefined &&
+      // Slice B: no automatic launch from an airfield inside
+      // enemy SAM range — the bomber waits on the ground. An
+      // ordered strike tile / target below still launches.
+      !this.homeUnderEnemySam(home) &&
       this.scanDue(BOMBER_SCAN_PERIOD)
     ) {
       strikeTile = this.incomingFrontTile(home);
@@ -1262,7 +1349,11 @@ export class BomberExecution extends AircraftExecution {
       this.clearOrder();
       target = undefined;
     }
-    if (target === undefined && this.scanDue(BOMBER_SCAN_PERIOD)) {
+    if (
+      target === undefined &&
+      !this.homeUnderEnemySam(home) &&
+      this.scanDue(BOMBER_SCAN_PERIOD)
+    ) {
       target = this.findTargetAround(
         home.tile(),
         [

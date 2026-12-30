@@ -186,6 +186,8 @@ export interface UnitState {
   veterancy: number;
   /** warshipState.lastCombatTick (special ships reveal when firing). */
   lastCombatTick?: number;
+  /** warshipState.weaponReadyTick (torpedo launch signal for CombatFx). */
+  weaponReadyTick?: number;
   /** Destroyer defensive-line anchor tile (2026-12-29). */
   defensiveLineAnchor?: number;
   /** Parked plane: no sprite over its base (Matheus 2026-12-29). */

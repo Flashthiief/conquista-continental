@@ -22,6 +22,7 @@ import {
   WarshipSelectionBoxUpdateEvent,
 } from "../InputHandler";
 import { MapRenderer } from "../render/gl";
+import { clientVisionRadius } from "../render/gl/passes/VisionState";
 import { TransformHandler } from "../TransformHandler";
 import {
   BuildCarrierPlaneIntentEvent,
@@ -48,6 +49,7 @@ import {
   isTorpedoUnit,
   plantMineButtonState,
   resolveSpecialClick,
+  selectionRangeSpecs,
   specialTargetRadius,
   specialUnitStatus,
   type SpecialCommandMode,
@@ -65,6 +67,10 @@ const SELECTABLE_UNIT_TYPES: readonly UnitType[] = [
   ...PatrolShips.types,
   UnitType.Fighter,
   UnitType.Bomber,
+  // Drone (slice A): commandable in the engine and the command
+  // bar already handles it, but it was missing here, so a drone
+  // could never be click-selected to re-task its patrol.
+  UnitType.Drone,
 ];
 
 /** Typing in chat/a form must never arm the torpedo shortcut. */
@@ -785,40 +791,45 @@ export class WarshipSelectionController implements Controller {
   }
 
   /**
-   * Sonar (95) + AA (40) radius rings around the selected anchored
-   * destroyer (pack 30/12, item 11): the player sees exactly what
-   * the station covers. Cleared for any other selection. Radii come
-   * from config, never hard-coded here.
+   * Real radius rings around the selected unit (slice A, item 8;
+   * widens pack 30/12 item 11, which only ringed an anchored
+   * destroyer): sonar/torpedo/AA/missile/vision/patrol/strike per
+   * type, from config via selectionRangeSpecs — a free-sailing
+   * destroyer, a submarine, a carrier, aircraft and the drone all
+   * show exactly what they cover. Cleared on deselect. The
+   * destroyer's atom-bomb ring (200) appears only while aim mode
+   * is armed, so it does not clutter normal selection.
    */
   private syncSelectionCircles() {
     const unit = this.selectedUnit;
-    const anchored =
-      unit !== null &&
-      unit.isActive() &&
-      unit.type() === UnitType.Destroyer &&
-      unit.warshipStateOrUndefined()?.defensiveLineAnchor !== undefined;
+    const active = unit !== null && unit.isActive();
     const config = this.game.config();
-    const signature = anchored
-      ? `${unit.id()}|${unit.tile()}|${config.destroyerSonarRange()}|${config.destroyerAaRange()}`
-      : "";
+    const specs = active
+      ? selectionRangeSpecs(unit.type(), config, {
+          level: unit.level(),
+          destroyerNukeAim: this.commandMode === "destroyer_nuke",
+          // Same level source the vision tracker stamps with, so
+          // the ring matches the cleared fog exactly.
+          droneVisionRadius: clientVisionRadius(unit.type(), unit.level()),
+        })
+      : [];
+    const signature =
+      active && specs.length > 0
+        ? `${unit.id()}|${unit.tile()}|${specs
+            .map((s) => `${s.kind}:${s.radius}`)
+            .join(",")}`
+        : "";
     if (signature === this.selectionCirclesSignature) return;
     this.selectionCirclesSignature = signature;
-    if (!anchored) {
+    if (!active || specs.length === 0) {
       this.view.setSelectionRangeCircles([]);
       return;
     }
     const x = this.game.x(unit.tile());
     const y = this.game.y(unit.tile());
-    this.view.setSelectionRangeCircles([
-      // Widest first: sonar (cyan) under the AA bubble (amber).
-      {
-        x,
-        y,
-        radius: config.destroyerSonarRange(),
-        color: [0.25, 0.85, 1],
-      },
-      { x, y, radius: config.destroyerAaRange(), color: [1, 0.72, 0.25] },
-    ]);
+    this.view.setSelectionRangeCircles(
+      specs.map((s) => ({ x, y, radius: s.radius, color: s.color })),
+    );
   }
 
   /**

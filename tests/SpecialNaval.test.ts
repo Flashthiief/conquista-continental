@@ -202,26 +202,28 @@ describe("special naval: counter cycle", () => {
 
   test("submarine torpedoes only on order, 800 a salvo, on cooldown", () => {
     const sub = spawnSub(alice, 10, 7);
-    // No WarshipExecution: its passive port healing would blur the
-    // exact torpedo damage. Stealth targeting is checked below.
-    const warship = bob.buildUnit(UnitType.Warship, game.ref(12, 7), {
+    // Carrier target: a coast guard now dies to one torpedo
+    // (slice B hitkill), so the 800-damage/cooldown checks use
+    // the 900 HP hull that still takes two salvos.
+    const carrier = bob.buildUnit(UnitType.AircraftCarrier, game.ref(12, 7), {
       patrolTile: game.ref(12, 7),
     });
     // Stealth rule: no order, no torpedo — even point-blank.
     executeTicks(game, 10);
-    expect(warship.health()).toBe(1000);
+    expect(carrier.health()).toBe(900);
     game.addExecution(
-      new SpecialAttackExecution(alice, sub.id(), warship.id()),
+      new SpecialAttackExecution(alice, sub.id(), carrier.id()),
     );
-    executeTicks(game, 2);
-    expect(warship.health()).toBe(1000 - 800);
+    // Torpedo flight (slice B): damage lands a few ticks after launch.
+    executeTicks(game, 5);
+    expect(carrier.health()).toBe(900 - 800);
     expect(sub.health()).toBe(500);
     // Cooldown (120 ticks): no second salvo yet.
     executeTicks(game, 60);
-    expect(warship.health()).toBe(1000 - 800);
-    // Second ordered salvo sinks the warship (2 salvos at level 1).
+    expect(carrier.health()).toBe(900 - 800);
+    // Second ordered salvo sinks the carrier (2 salvos at level 1).
     executeTicks(game, 70);
-    expect(warship.isActive()).toBe(false);
+    expect(carrier.isActive()).toBe(false);
   });
 
   test("warship execution never targets a stealth submarine", () => {
@@ -237,8 +239,8 @@ describe("special naval: counter cycle", () => {
   test("destroyer sonar finds the submarine and torpedoes it", () => {
     const sub = spawnSub(bob, 12, 7);
     const destroyer = spawnDestroyer(alice, 10, 7);
-    executeTicks(game, 2);
-    // Destroyer torpedo: 300 (29/12g). The sub does NOT torpedo back on its own
+    executeTicks(game, 5); // torpedo flight (slice B)
+    // Destroyer torpedo: 450. The sub does NOT torpedo back on its own
     // (stealth units only attack on their owner's order).
     expect(sub.health()).toBe(500 - 450);
     expect(destroyer.health()).toBe(750);
@@ -307,7 +309,7 @@ describe("special naval: counter cycle", () => {
     game.addExecution(
       new SpecialAttackExecution(alice, sub.id(), carrier.id()),
     );
-    executeTicks(game, 2);
+    executeTicks(game, 5); // torpedo flight (slice B)
     expect(carrier.health()).toBe(900 - 800);
 
     // Coastal strike: bob's port accumulates structure damage and
@@ -344,10 +346,11 @@ describe("special naval: diplomacy gate", () => {
     expect(warship.health()).toBe(1000);
     expect(game.warState(alice, bob)?.declarerSmallID).toBe(alice.smallID());
     expect(game.isWarActive(alice, bob)).toBe(false);
-    // After the warning window the ordered torpedo flies.
+    // After the warning window the ordered torpedo flies and
+    // sinks the coast guard in one hit (slice B hitkill).
     executeTicks(game, 15);
     expect(game.isWarActive(alice, bob)).toBe(true);
-    expect(warship.health()).toBe(1000 - 800);
+    expect(warship.isActive()).toBe(false);
   });
 
   test("ordered torpedo against a treaty partner breaks the treaty (-30) and is blocked", () => {
@@ -449,8 +452,8 @@ describe("special naval: diplomacy gate", () => {
     game.addExecution(
       new SpecialAttackExecution(alice, sub.id(), warship.id()),
     );
-    executeTicks(game, 2);
-    expect(warship.health()).toBe(1000 - 800);
+    executeTicks(game, 5); // torpedo flight (slice B hitkill)
+    expect(warship.isActive()).toBe(false);
   });
 });
 
@@ -569,8 +572,8 @@ describe("special naval: player orders", () => {
     game.addExecution(
       new SpecialAttackExecution(alice, sub.id(), warship.id()),
     );
-    executeTicks(game, 3);
-    expect(warship.health()).toBe(1000 - 800);
+    executeTicks(game, 5); // torpedo flight (slice B hitkill)
+    expect(warship.isActive()).toBe(false);
     expect(sub.warshipState().weaponReadyTick).toBeGreaterThan(game.ticks());
   });
 
@@ -624,7 +627,7 @@ describe("special naval: player orders", () => {
     expect(game.warState(alice, bob)?.declarerSmallID).toBe(alice.smallID());
     executeTicks(game, 20);
     expect(game.isWarActive(alice, bob)).toBe(true);
-    expect(warship.health()).toBe(1000 - 800);
+    expect(warship.isActive()).toBe(false); // slice B hitkill
   });
 
   test("submarine does not freeze in peacetime next to an enemy coast", async () => {

@@ -102,18 +102,20 @@ describe("rodada 28/12: balance numbers (rules 1 and 4)", () => {
     // Rodada 29/12 superseded the 750 mine: one hit kills any ship.
     expect(config.navalMineDamage()).toBe(10_000);
     // HP: warship 1000, carrier 900 (29/12f), destroyer 750 (29/12j), submarine 500.
-    const shots = (hp: number, dmg: number) => Math.ceil(hp / dmg);
-    expect(shots(1000, 800)).toBe(2); // warship
-    expect(shots(900, 800)).toBe(2); // carrier
-    expect(shots(750, 800)).toBe(1); // destroyer: one torpedo
-    expect(shots(500, 800)).toBe(1); // submarine
+    // Slice B damage table: coast guard hitkill, submarine capped at 450.
+    const shots = (base: number, type: UnitType, hp: number) =>
+      Math.ceil(hp / config.torpedoDamage(base, type, hp));
+    expect(shots(800, UnitType.Warship, 1000)).toBe(1); // warship hitkill
+    expect(shots(800, UnitType.AircraftCarrier, 900)).toBe(2); // carrier
+    expect(shots(800, UnitType.Destroyer, 750)).toBe(1); // destroyer: one torpedo
+    expect(shots(800, UnitType.Submarine, 500)).toBe(2); // submarine capped
     // Destroyer torpedo 450 (29/12j): weaker than the sub specialist.
     expect(config.destroyerTorpedoDamage()).toBe(450);
-    expect(shots(1000, 450)).toBe(3); // warship
-    expect(shots(900, 450)).toBe(2); // carrier
-    expect(shots(750, 450)).toBe(2); // destroyer
-    expect(shots(500, 450)).toBe(2); // submarine
-    expect(shots(900, config.navalMineDamage())).toBe(1); // mine: hitkill
+    expect(shots(450, UnitType.Warship, 1000)).toBe(1); // warship hitkill
+    expect(shots(450, UnitType.AircraftCarrier, 900)).toBe(2); // carrier
+    expect(shots(450, UnitType.Destroyer, 750)).toBe(2); // destroyer
+    expect(shots(450, UnitType.Submarine, 500)).toBe(2); // submarine
+    expect(Math.ceil(900 / config.navalMineDamage())).toBe(1); // mine: hitkill
   });
 });
 
@@ -140,9 +142,15 @@ describe("rodada 28/12: stealth only on owner order (rules 2, 3, 6)", () => {
     executeTicks(game, 3);
     expect(warship.health()).toBeLessThan(1000);
 
-    // Carrier launches on its own.
+    // Carrier launches on its own (own target: the destroyer's
+    // torpedo sinks the first warship in one hit, slice B).
+    bob.buildUnit(UnitType.Warship, game.ref(12, 10), {
+      patrolTile: game.ref(12, 10),
+    });
     spawnCarrier(alice, 9, 10);
-    executeTicks(game, 3);
+    // Plane launches, strikes and lands within a few ticks at
+    // this range, so check right after takeoff.
+    executeTicks(game, 2);
     expect(alice.units(UnitType.CarrierPlane).length).toBeGreaterThan(0);
   });
 
@@ -159,8 +167,8 @@ describe("rodada 28/12: stealth only on owner order (rules 2, 3, 6)", () => {
     game.addExecution(
       new SpecialAttackExecution(alice, sub.id(), warship.id()),
     );
-    executeTicks(game, 2);
-    expect(warship.health()).toBe(200); // 1000 - 800 torpedo (29/12j)
+    executeTicks(game, 5); // torpedo flight (slice B hitkill)
+    expect(warship.isActive()).toBe(false);
     const revealedUntil = sub.warshipState().revealedUntilTick!;
     expect(revealedUntil).toBeGreaterThan(game.ticks());
     expect(revealedUntil - game.ticks()).toBeLessThanOrEqual(100);
@@ -454,11 +462,7 @@ describe("rodada 28/12: naval level = home port (rules 8, 9, 10)", () => {
       if (drops.length > targetIdx && targetIdx < 2) {
         targetIdx++;
         game.addExecution(
-          new SpecialAttackExecution(
-            alice,
-            sub.id(),
-            carriers[targetIdx].id(),
-          ),
+          new SpecialAttackExecution(alice, sub.id(), carriers[targetIdx].id()),
         );
       }
     }

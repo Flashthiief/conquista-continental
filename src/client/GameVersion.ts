@@ -81,7 +81,7 @@ export function taggedGameVersion(rawVersion: string): string {
  * (cached browser build). Bump this with each pack; it sits beside
  * the upstream version, it does not replace it.
  */
-export const PACK_VERSION_LABEL = "v30.12-pack";
+export const PACK_VERSION_LABEL = "v30.12-pack2";
 
 /**
  * Stamp the pack badge into the page (bottom-left, quiet, never

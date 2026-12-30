@@ -32,9 +32,10 @@ void main() {
   if (territory > 0.5) discard;
 
   float vision = texture(uVisionTex, vWorldPos / uMapSize).r;
-  // Soft edge: the LINEAR quarter-res grid already blurs over
-  // ~4 tiles; smoothstep keeps the boundary from banding.
-  float seen = smoothstep(0.05, 0.65, vision);
+  // Soft edge: the territory halo already fades 1 -> 0 across its
+  // radius (VisionState gradient); this wide smoothstep keeps the
+  // falloff gradual and legible instead of a hard fog wall.
+  float seen = smoothstep(0.02, 0.85, vision);
   float alpha = uDarken * (1.0 - seen);
   if (alpha <= 0.003) discard;
   fragColor = vec4(vec3(0.015, 0.03, 0.06), alpha);

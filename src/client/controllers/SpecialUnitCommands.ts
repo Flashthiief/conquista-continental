@@ -538,6 +538,118 @@ export function defensiveLineUnderAttack(
   return last >= 0 && tick - last <= DEFENSIVE_LINE_ALERT_TICKS;
 }
 
+/**
+ * Selection radius rings (slice A, item 8): the REAL radius of
+ * each weapon/sensor the selected unit carries, widest first so
+ * RangeCirclePass draws inner rings on top. Before this only an
+ * anchored destroyer showed sonar+AA; now every selectable type
+ * shows its own radii — destroyer sonar/torpedo/AA (+ the atom
+ * bomb's launch range while aim mode is armed), submarine
+ * torpedo, SAM missile radius by level, carrier plane reach,
+ * fighter patrol, bomber action radius, drone vision. Radii come
+ * from Config (structural subset, so tests pass a fake); nothing
+ * is hard-coded here except DESTROYER_NUKE_RANGE, the shared
+ * engine-api constant the aim check already uses.
+ */
+export type SelectionRangeKind =
+  | "sonar"
+  | "aa"
+  | "torpedo"
+  | "missile"
+  | "vision"
+  | "patrol"
+  | "strike";
+
+export interface SelectionRangeSpec {
+  kind: SelectionRangeKind;
+  radius: number;
+  /** RGB 0–1 ring colour. */
+  color: readonly [number, number, number];
+}
+
+/** Config surface the rings read (Config satisfies it as-is). */
+export interface SelectionRangeConfig {
+  destroyerSonarRange(): number;
+  destroyerTorpedoRange(): number;
+  destroyerAaRange(): number;
+  submarineTorpedoRange(): number;
+  samRange(level: number): number;
+  carrierPlaneRange(): number;
+  fighterPatrolRange(): number;
+  bomberRange(): number;
+}
+
+const RING_COLORS: Record<
+  SelectionRangeKind,
+  readonly [number, number, number]
+> = {
+  sonar: [0.25, 0.85, 1], // cyan
+  aa: [1, 0.72, 0.25], // amber
+  torpedo: [1, 0.35, 0.3], // red
+  missile: [0.85, 0.4, 1], // violet
+  vision: [0.4, 1, 0.75], // mint
+  patrol: [0.45, 0.75, 1], // blue
+  strike: [1, 0.55, 0.2], // orange
+};
+
+export function selectionRangeSpecs(
+  type: UnitType,
+  config: SelectionRangeConfig,
+  options: {
+    /** Unit/structure level (SAM radius, drone vision). */
+    level?: number;
+    /** Destroyer atom-bomb aim mode armed: show launch range. */
+    destroyerNukeAim?: boolean;
+    /** Client vision radius for the drone (scaled, VisionState). */
+    droneVisionRadius?: number;
+  } = {},
+): SelectionRangeSpec[] {
+  const spec = (kind: SelectionRangeKind, radius: number) => ({
+    kind,
+    radius,
+    color: RING_COLORS[kind],
+  });
+  let specs: SelectionRangeSpec[];
+  switch (type) {
+    case UnitType.Destroyer:
+      specs = [
+        spec("sonar", config.destroyerSonarRange()),
+        spec("torpedo", config.destroyerTorpedoRange()),
+        spec("aa", config.destroyerAaRange()),
+      ];
+      if (options.destroyerNukeAim) {
+        specs.push(spec("missile", DESTROYER_NUKE_RANGE));
+      }
+      break;
+    case UnitType.Submarine:
+      specs = [spec("torpedo", config.submarineTorpedoRange())];
+      break;
+    case UnitType.SAMLauncher:
+      specs = [spec("missile", config.samRange(options.level ?? 1))];
+      break;
+    case UnitType.AircraftCarrier:
+      specs = [spec("strike", config.carrierPlaneRange())];
+      break;
+    case UnitType.Fighter:
+      specs = [spec("patrol", config.fighterPatrolRange())];
+      break;
+    case UnitType.Bomber:
+      specs = [spec("strike", config.bomberRange())];
+      break;
+    case UnitType.Drone:
+      specs =
+        options.droneVisionRadius && options.droneVisionRadius > 0
+          ? [spec("vision", options.droneVisionRadius)]
+          : [];
+      break;
+    default:
+      // Warship (shell range is engine-internal, no config value
+      // to draw honestly), structures, transports: no ring.
+      specs = [];
+  }
+  return specs.filter((s) => s.radius > 0).sort((a, b) => b.radius - a.radius);
+}
+
 /** The player's own airfields as slot states, for the build surfaces. */
 export function ownAirfieldSlots(
   player: PlayerView | null | undefined,

@@ -400,7 +400,8 @@ describe("strong diplomacy: peace", () => {
           u.peaceProposals?.some(
             (p) => p.other === defender.smallID() && p.outgoing,
           ) &&
-          u.reputation === 100,
+          // Deliberate declaration cost 5 reputation (slice C).
+          u.reputation === 95,
       ),
     ).toBe(true);
     expect(
@@ -466,7 +467,8 @@ describe("strong diplomacy: nation answers peace by interest", () => {
     expect(behavior.wouldAcceptPeace(attacker)).toBe(true);
 
     attacker.addReputationPenalty(60);
-    expect(attacker.reputation()).toBe(40);
+    // 100 - 5 (deliberate declaration) - 60 = 35.
+    expect(attacker.reputation()).toBe(35);
     expect(behavior.wouldAcceptPeace(attacker)).toBe(false);
   });
 });
@@ -611,9 +613,14 @@ describe("strong diplomacy: non-aggression treaty", () => {
     expect(game.treatyState(attacker, defender)).toBeNull();
     expect(attacker.reputation()).toBe(100);
     expect(defender.reputation()).toBe(100);
-    // Free again: declaring costs nothing.
+    // Living reputation: the honored treaty banked trust credit.
+    expect(attacker.reputationCredit()).toBe(5);
+    expect(defender.reputationCredit()).toBe(5);
+    // Free again legally, but a deliberate declaration costs 5
+    // reputation — here fully cushioned by the banked credit.
     expect(game.declareWar(attacker, defender)).toBe(true);
     expect(attacker.reputation()).toBe(100);
+    expect(attacker.reputationCredit()).toBe(0);
   });
 
   test("no treaty at war or with an ally; reject and mutual offer", () => {

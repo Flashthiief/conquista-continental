@@ -203,8 +203,9 @@ export class PlayerImpl implements Player {
   /** Tick territory rot last took land from this player (-1 = never). */
   private rottedAtTick = -1;
   private _betrayalCount: number = 0;
-  /** Extra reputation penalty beyond betrayals (e.g. breaking an alliance
-   *  with a traitor/disconnected ally, which does not mark traitor). */
+  /** Reputation penalty points beyond betrayals (treaty breaks,
+   *  deliberate wars). Negative = banked trust credit (see
+   *  reputationCredit), so no snapshot change was needed. */
   private _reputationPenalty: number = 0;
 
   // General (fatia 4). Nations start with the class their personality
@@ -1111,21 +1112,52 @@ export class PlayerImpl implements Player {
   }
 
   /**
-   * Public reputation, 0-100. Starts at 100; each betrayal (breaking an
-   * alliance / surprise-attacking an ally) costs 25, plus any extra
-   * penalties. Visible to everyone; the nation AI will price it into
-   * treaty decisions in a later slice.
+   * Public reputation, 0-100 (living reputation, slice C item 6).
+   * Starts at 100 (clean record); each betrayal (breaking an
+   * alliance / surprise-attacking an ally) costs 25, breaking a
+   * treaty 30, and a deliberate unprovoked war declaration 5
+   * (GameImpl prices those; just-cause / ally-defense /
+   * punishing a known aggressor is free). Keeping your word —
+   * a treaty or alliance held to natural expiry, an active war
+   * ended by agreed peace — earns credit that first restores
+   * penalty points and then banks up to
+   * MAX_REPUTATION_CREDIT trust credit, which the nation AI
+   * prices into alliance/treaty/peace decisions
+   * (reputationTrustScore). Banked credit cushions future
+   * penalty points but never erases the betrayal count itself.
+   * Visible to everyone.
    */
   reputation(): number {
-    return Math.max(
-      0,
-      100 - 25 * this._betrayalCount - this._reputationPenalty,
+    return Math.min(
+      100,
+      Math.max(
+        0,
+        100 - 25 * this._betrayalCount - Math.max(0, this._reputationPenalty),
+      ),
     );
   }
 
   addReputationPenalty(points: number): void {
     this._reputationPenalty += points;
   }
+
+  /** Earn trust credit: restore penalties first, then bank (capped). */
+  addReputationCredit(points: number): void {
+    this._reputationPenalty = Math.max(
+      -PlayerImpl.MAX_REPUTATION_CREDIT,
+      this._reputationPenalty - points,
+    );
+  }
+
+  /** Banked trust credit, 0..MAX_REPUTATION_CREDIT. */
+  reputationCredit(): number {
+    return Math.min(
+      PlayerImpl.MAX_REPUTATION_CREDIT,
+      Math.max(0, -this._reputationPenalty),
+    );
+  }
+
+  static readonly MAX_REPUTATION_CREDIT = 10;
 
   personality(): NationPersonality | null {
     if (this.type() !== PlayerType.Nation) return null;
@@ -1853,14 +1885,17 @@ export class PlayerImpl implements Player {
   }
 
   /**
-   * Hard alive cap reached (pack 30/12, item 7): 20 carriers /
-   * 30 airfields per player, counting hulls/bases under
-   * construction. A count cap, not a price — infinite gold
-   * (cost 0) does not buy past it. Upgrading an existing
-   * airfield is not a new base and stays allowed at the cap.
+   * Hard alive cap reached (slice C, item 1): airfield/carrier
+   * caps proportional to map scope + this player's land share,
+   * with a spawn minimum (see Config.maxUnitsPerPlayer),
+   * counting hulls/bases under construction. A count cap, not a
+   * price — infinite gold does not buy past it. Upgrading an
+   * existing airfield is not a new base and stays allowed.
    */
   private atUnitCap(unitType: UnitType): boolean {
-    const cap = this.mg.config().maxUnitsPerPlayer(unitType);
+    const cap = this.mg
+      .config()
+      .maxUnitsPerPlayer(unitType, this, this.mg.totalLandTiles());
     if (!Number.isFinite(cap)) return false;
     return this.units(unitType).filter((unit) => unit.isActive()).length >= cap;
   }

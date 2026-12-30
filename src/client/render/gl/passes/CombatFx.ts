@@ -1,16 +1,20 @@
 /**
  * CombatFx — client-side war-animation detector.
  *
- * The special naval weapons resolve instantly in the engine (a torpedo,
- * depth charge, destroyer gun or mine applies damage the same tick it
- * fires; only warship shells and carrier planes are real moving units).
- * There is no projectile to render, so this detector watches the unit
- * state the client already receives each tick and synthesizes the
- * missing animation from observable transitions:
+ * Torpedoes are real fuel-limited homing projectiles in the engine
+ * (slice B) but have no unit to render, so this detector watches the
+ * unit state the client already receives each tick and synthesizes
+ * the animation from observable transitions:
  *
- *   - health drop (+ the attacker's `targetUnitId`, which the engine
- *     sets when it deals damage) → torpedo / depth-charge / tracer
- *     flight, with the explosion delayed until the projectile arrives;
+ *   - torpedo launch (the shooter's `weaponReadyTick` jumping by its
+ *     torpedo reload, target = a ship) → torpedo wake flown at the
+ *     engine's speed/fuel numbers, ending at the predicted intercept
+ *     — or dying short in the water when the target flees from the
+ *     range limit and the fuel runs out, exactly as the engine
+ *     resolves it; the explosion then comes from the health drop;
+ *   - health drop (+ the attacker's `targetUnitId`) → explosion, or
+ *     a synthesized torpedo flight when no launch was observed
+ *     (joined mid-flight, destroyer cannon);
  *   - a mine vanishing next to a ship that just lost health → mine
  *     explosion; a mine appearing → launch ripple; a mine swept by a
  *     destroyer → splash + tracer;
@@ -82,6 +86,7 @@ interface PrevUnit {
   active: boolean;
   underConstruction: boolean;
   lastCombatTick: number;
+  weaponReadyTick: number;
   targetUnitId: number | null;
 }
 
@@ -150,16 +155,40 @@ export const MAX_COMBAT_FX_PER_TICK = 420;
 export const TORPEDO_ARRIVAL_FRACTION = 1 / 1.18;
 
 /**
- * Synthesized torpedo flight time. 30ms/tile with a floor/cap so a
- * max-range shot (75 tiles) is a readable ~2.25s run the eye can
- * follow to the hull. The 16ms/tile / 1.25s cap from 29/12 noite
- * still read on Matheus's 4GB PC as "só dá o primeiro hit e some"
- * (30/12): at low frame rates a 1.25s flight is a handful of
- * frames and the head jumps most of the way between them.
+ * Engine torpedo numbers (Config.torpedoSpeed /
+ * torpedoMaxTravelDistance, slice B), mirrored here so the wake
+ * flies and dies exactly where the engine torpedo does: 10/3
+ * tiles/tick (30ms/tile), fuel 1.2x the 75-tile launch range =
+ * 90 tiles (~2.7s). A ship fleeing from the range limit outruns
+ * the fuel and the wake ends short of it, with no explosion.
+ */
+export const TORPEDO_SPEED_TILES_PER_TICK = 10 / 3;
+export const TORPEDO_FUEL_TILES = 90;
+
+/**
+ * Torpedo event duration for a run of `distTiles`: the head must
+ * arrive at the engine flight time (30ms/tile), and the shader
+ * puts arrival at TORPEDO_ARRIVAL_FRACTION of the duration, so
+ * duration = flight / fraction. Floor keeps a point-blank shot
+ * readable; cap is a full-fuel run.
  */
 export function torpedoFlightMs(distTiles: number): number {
-  return clamp(distTiles * 30, 900, 2400);
+  return clamp(
+    (distTiles * 30) / TORPEDO_ARRIVAL_FRACTION,
+    420,
+    (TORPEDO_FUEL_TILES * 30) / TORPEDO_ARRIVAL_FRACTION,
+  );
 }
+
+/** Ship hulls a torpedo can be launched at (launch detection). */
+const TORPEDO_TARGET_TYPES: ReadonlySet<string> = new Set([
+  UT_WARSHIP,
+  UT_AIRCRAFT_CARRIER,
+  UT_DESTROYER,
+  UT_SUBMARINE,
+  UT_TRADE_SHIP,
+  UT_TRANSPORT,
+]);
 
 const clamp = (v: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, v));
@@ -168,6 +197,9 @@ export class CombatFxDetector {
   private prev = new Map<number, PrevUnit>();
   private planes = new Map<number, PlaneTrack>();
   private lastSmokeAt = new Map<number, number>();
+  /** Torpedo launches already drawn, key attacker:victim -> expiry
+   *  ms; the impact health drop then draws only the explosion. */
+  private torpedoLaunches = new Map<string, number>();
   private seeded = false;
   private seedCounter = 1;
 
@@ -180,6 +212,7 @@ export class CombatFxDetector {
     this.prev.clear();
     this.planes.clear();
     this.lastSmokeAt.clear();
+    this.torpedoLaunches.clear();
     this.seeded = false;
   }
 
@@ -286,6 +319,113 @@ export class CombatFxDetector {
       push(CombatFxKind.Ripple, x, y, x, y, delayMs, 700, size * 1.05);
     };
 
+    // ---- Torpedo launches (slice B) -----------------------------------
+    // The engine torpedo flies for real (speed/fuel above); the
+    // launch is observable as the shooter's weaponReadyTick
+    // jumping by its torpedo reload (submarine: any increase, it
+    // has no other weapon; destroyer: >= 30 ticks, its cannon
+    // reload is 10 and never extends a torpedo reload) with a
+    // ship as targetUnitId. Draw the wake now, ending at the
+    // predicted intercept — or short of a fleeing hull when the
+    // intercept needs more travel than the fuel allows, matching
+    // the engine fizzle. The explosion comes from the impact
+    // health drop (suppressed duplicate torpedo in handleHit).
+    for (const unit of units.values()) {
+      if (!unit.isActive || unit.underConstruction) continue;
+      if (unit.unitType !== UT_SUBMARINE && unit.unitType !== UT_DESTROYER) {
+        continue;
+      }
+      const prev = this.prev.get(unit.id);
+      if (!prev) continue;
+      const readyDelta = (unit.weaponReadyTick ?? 0) - prev.weaponReadyTick;
+      const launched =
+        unit.unitType === UT_SUBMARINE ? readyDelta > 0 : readyDelta >= 30;
+      if (!launched || unit.targetUnitId === null) continue;
+      const target = units.get(unit.targetUnitId);
+      if (
+        !target?.isActive ||
+        target.ownerID === unit.ownerID ||
+        !TORPEDO_TARGET_TYPES.has(target.unitType)
+      ) {
+        continue;
+      }
+      const a = this.xy(unit);
+      const v = this.xy(target);
+      const vPrev = this.prev.get(target.id);
+      let velX = vPrev ? v.x - vPrev.x : 0;
+      let velY = vPrev ? v.y - vPrev.y : 0;
+      const velMag = Math.hypot(velX, velY);
+      if (velMag > 1.5) {
+        velX = (velX / velMag) * 1.5;
+        velY = (velY / velMag) * 1.5;
+      }
+      // Intercept: |V + vel*t - A| = speed*t, smallest t >= 0.
+      const rx = v.x - a.x;
+      const ry = v.y - a.y;
+      const speed = TORPEDO_SPEED_TILES_PER_TICK;
+      const qa = velX * velX + velY * velY - speed * speed;
+      const qb = 2 * (rx * velX + ry * velY);
+      const qc = rx * rx + ry * ry;
+      let interceptTicks = Infinity;
+      const disc = qb * qb - 4 * qa * qc;
+      if (disc >= 0 && qa !== 0) {
+        for (const t of [
+          (-qb - Math.sqrt(disc)) / (2 * qa),
+          (-qb + Math.sqrt(disc)) / (2 * qa),
+        ]) {
+          if (t >= 0 && t < interceptTicks) interceptTicks = t;
+        }
+      }
+      const fuelTicks = TORPEDO_FUEL_TILES / speed;
+      let endX: number;
+      let endY: number;
+      let travelTiles: number;
+      if (interceptTicks * speed <= TORPEDO_FUEL_TILES) {
+        endX = v.x + velX * interceptTicks;
+        endY = v.y + velY * interceptTicks;
+        travelTiles = interceptTicks * speed;
+      } else {
+        // Fuel runs out first: wake dies at full fuel travel
+        // toward where the hull will be then — short of it.
+        const aimX = v.x + velX * fuelTicks - a.x;
+        const aimY = v.y + velY * fuelTicks - a.y;
+        const aimDist = Math.hypot(aimX, aimY) || 1;
+        endX = a.x + (aimX / aimDist) * TORPEDO_FUEL_TILES;
+        endY = a.y + (aimY / aimDist) * TORPEDO_FUEL_TILES;
+        travelTiles = TORPEDO_FUEL_TILES;
+      }
+      // Hidden submarine: wake surfaces partway (no position leak),
+      // covering the remaining run in the remaining flight time.
+      const t = unit.unitType === UT_SUBMARINE && isHidden(unit) ? 0.45 : 0;
+      const sx = a.x + (endX - a.x) * t;
+      const sy = a.y + (endY - a.y) * t;
+      if (unit.unitType === UT_DESTROYER) {
+        push(CombatFxKind.Muzzle, a.x, a.y, a.x, a.y, 0, 160, 4.5);
+      }
+      push(
+        target.unitType === UT_SUBMARINE
+          ? CombatFxKind.DepthCharge
+          : CombatFxKind.Torpedo,
+        sx,
+        sy,
+        endX,
+        endY,
+        0,
+        torpedoFlightMs(travelTiles * (1 - t)),
+        unit.unitType === UT_SUBMARINE ? 4.4 : 4.2,
+      );
+      this.torpedoLaunches.set(
+        `${unit.id}:${target.id}`,
+        nowMs + travelTiles * 30 + 600,
+      );
+    }
+    // Prune expired launch records occasionally.
+    if (this.torpedoLaunches.size > 64) {
+      for (const [key, expiry] of this.torpedoLaunches) {
+        if (expiry < nowMs) this.torpedoLaunches.delete(key);
+      }
+    }
+
     // ---- Damage: health drops and sinkings -----------------------------
     const handleHit = (
       victimId: number,
@@ -312,6 +452,17 @@ export class CombatFxDetector {
       }
       const attacker = pickAttacker(victimId, victimOwner, vx, vy);
       if (attacker) {
+        // Torpedo launch already drawn (slice B): this health drop
+        // is the impact (or cannon fire during the run) — explosion
+        // on the hull now, no second synthesized torpedo.
+        if (
+          (attacker.unitType === UT_SUBMARINE ||
+            attacker.unitType === UT_DESTROYER) &&
+          (this.torpedoLaunches.get(`${attacker.id}:${victimId}`) ?? 0) >= nowMs
+        ) {
+          explosionAt(vx, vy, 0, boomSize);
+          return;
+        }
         const a = this.xy(attacker);
         const dist = Math.hypot(vx - a.x, vy - a.y);
         switch (attacker.unitType) {
@@ -328,7 +479,10 @@ export class CombatFxDetector {
             const sy = a.y + (vy - a.y) * t;
             const flight = torpedoFlightMs(dist * (1 - t));
             const arrival = flight * TORPEDO_ARRIVAL_FRACTION;
-            const lead = Math.min(arrival / 100, 10 / Math.max(Math.hypot(velX, velY), 0.001));
+            const lead = Math.min(
+              arrival / 100,
+              10 / Math.max(Math.hypot(velX, velY), 0.001),
+            );
             const lx = vx + velX * lead;
             const ly = vy + velY * lead;
             push(CombatFxKind.Torpedo, sx, sy, lx, ly, 0, flight, 4.4);
@@ -348,7 +502,10 @@ export class CombatFxDetector {
               // mistook it for a moving enemy mine).
               const flight = torpedoFlightMs(dist);
               const arrival = flight * TORPEDO_ARRIVAL_FRACTION;
-              const lead = Math.min(arrival / 100, 10 / Math.max(Math.hypot(velX, velY), 0.001));
+              const lead = Math.min(
+                arrival / 100,
+                10 / Math.max(Math.hypot(velX, velY), 0.001),
+              );
               const lx = vx + velX * lead;
               const ly = vy + velY * lead;
               push(CombatFxKind.Torpedo, a.x, a.y, lx, ly, 0, flight, 4.2);
@@ -653,6 +810,7 @@ export class CombatFxDetector {
         active: unit.isActive,
         underConstruction: unit.underConstruction,
         lastCombatTick: unit.lastCombatTick ?? 0,
+        weaponReadyTick: unit.weaponReadyTick ?? 0,
         targetUnitId: unit.targetUnitId,
       });
     }

@@ -69,6 +69,7 @@ import {
   SharedWaterCacheSnapshot,
 } from "../execution/nation/SharedWaterCache";
 import { NationExecution } from "../execution/NationExecution";
+import { warmSeaTiles } from "../execution/SeaNavigation";
 import { SpawnTimerExecution } from "../execution/SpawnTimerExecution";
 import { TribeExecution } from "../execution/TribeExecution";
 import { AbstractGraph } from "../pathfinding/algorithms/AbstractGraph";
@@ -87,6 +88,15 @@ import type {
 } from "../snapshot/SnapshotContext";
 import { AllianceImpl } from "./AllianceImpl";
 import { AllianceRequestImpl } from "./AllianceRequestImpl";
+import {
+  ALLIANCE_KEPT_REPUTATION_CREDIT,
+  chainJoiners,
+  chainStrength,
+  LOW_REPUTATION_THRESHOLD,
+  OFFENSIVE_WAR_REPUTATION_COST,
+  PEACE_REPUTATION_CREDIT,
+  TREATY_KEPT_REPUTATION_CREDIT,
+} from "./DiplomacyRules";
 import {
   Alliance,
   AllianceRequest,
@@ -114,7 +124,6 @@ import {
 import { Railroad } from "./Railroad";
 import { Stats } from "./Stats";
 import { StatsImpl, StatsSnapshot } from "./StatsImpl";
-import { warmSeaTiles } from "../execution/SeaNavigation";
 import { WaterManager, WaterManagerSnapshot } from "./WaterManager";
 
 export function createGame(
@@ -1432,6 +1441,12 @@ export class GameImpl implements Game {
     expiring
       .recipient()
       .awardGeneralXp(GENERAL_XP_AWARDS.allianceKept, "diplomacy");
+    // Living reputation: keeping an alliance to expiry earns
+    // trust credit on both sides (strong diplomacy only).
+    if (this.config().strongDiplomacy()) {
+      expiring.requestor().addReputationCredit(ALLIANCE_KEPT_REPUTATION_CREDIT);
+      expiring.recipient().addReputationCredit(ALLIANCE_KEPT_REPUTATION_CREDIT);
+    }
     this.detachAlliance(expiring);
     this.addUpdate({
       type: GameUpdateType.AllianceExpired,
@@ -1639,7 +1654,17 @@ export class GameImpl implements Game {
     }
     // No war yet: this attempt is the declaration. The attack itself is
     // blocked; both sides get the warning window to prepare or negotiate.
-    this.registerWarDeclaration(attacker, target);
+    // A deliberate unprovoked declaration costs reputation (living
+    // reputation); registerWarDeclaration waives it for just cause
+    // and against a known aggressor.
+    this.registerWarDeclaration(
+      attacker,
+      target,
+      false,
+      true,
+      undefined,
+      OFFENSIVE_WAR_REPUTATION_COST,
+    );
     return "declared";
   }
 
@@ -1654,9 +1679,25 @@ export class GameImpl implements Game {
     immediate = false,
     chain = true,
     forcedActiveAt?: Tick,
+    reputationCost = 0,
   ): void {
     // A declaration moots any pending ultimatum between the pair.
     this._ultimatums.delete(this.warKey(declarer, target));
+    // Living reputation: a deliberate unprovoked declaration
+    // costs the declarer, unless they hold ultimatum just cause
+    // (the target was warned in writing) or the target is
+    // already a known aggressor (reputation below the threshold:
+    // the map punishing them is not aggression). Ally-defense
+    // chain declarations and treaty/alliance breaks pass 0 here
+    // — those already carry their own (or no) price.
+    if (
+      reputationCost > 0 &&
+      !immediate &&
+      !this.hasUltimatumJustCause(declarer, target) &&
+      target.reputation() >= LOW_REPUTATION_THRESHOLD
+    ) {
+      declarer.addReputationPenalty(reputationCost);
+    }
     // Just cause (refused/expired ultimatum) shortens the warning:
     // the target was warned already, in writing, with a deadline.
     let warningTicks = immediate
@@ -1721,6 +1762,15 @@ export class GameImpl implements Game {
    * (that ally stays out), and a birth-shielded aggressor cannot
    * be declared on. An ally already at war with, allied to, or
    * teamed with the aggressor is skipped.
+   *
+   * Strength gate (slice C, item 5): a bot ally only auto-joins
+   * if it is strong enough to fight (see DiplomacyRules.
+   * chainJoiners) — at least 10% of the aggressor's effective
+   * strength alone, and either 25% alone or a defending bloc
+   * that at least matches the aggressor. A 1%-troops ally stays
+   * out instead of suiciding; it may still declare later on its
+   * own initiative. Human allies are notified regardless of
+   * strength and decide for themselves.
    */
   private chainAllyWars(
     aggressor: Player,
@@ -1731,6 +1781,39 @@ export class GameImpl implements Game {
     if (!this.config().strongDiplomacy()) return;
     const allies = [...victim.allies()].sort(
       (a, b) => a.smallID() - b.smallID(),
+    );
+    // Effective strength: troops discounted by other active wars
+    // (the war being chained into does not count against anyone).
+    // Counted straight from _wars, not the per-tick list cache,
+    // so the gate is identical on every client.
+    const originKey = this.warKey(aggressor, victim);
+    const strengthOf = (player: Player): number => {
+      let otherActiveWars = 0;
+      for (const [key, war] of this._wars) {
+        if (key === originKey || this._ticks < war.activeAt) continue;
+        if (war.a === player.smallID() || war.b === player.smallID()) {
+          otherActiveWars++;
+        }
+      }
+      return chainStrength(player.troops(), otherActiveWars);
+    };
+    const candidates = allies
+      .filter(
+        (ally) =>
+          ally !== aggressor &&
+          ally !== victim &&
+          ally.isAlive() &&
+          ally.type() === PlayerType.Nation &&
+          !ally.isOnSameTeam(aggressor) &&
+          !ally.isAlliedWith(aggressor) &&
+          !this._wars.has(this.warKey(ally, aggressor)) &&
+          this.treatyState(ally, aggressor) === null,
+      )
+      .map((ally) => ({ ally, strength: strengthOf(ally) }));
+    const joiners = chainJoiners(
+      strengthOf(aggressor),
+      strengthOf(victim),
+      candidates,
     );
     for (const ally of allies) {
       if (ally === aggressor || ally === victim || !ally.isAlive()) continue;
@@ -1763,6 +1846,8 @@ export class GameImpl implements Game {
       if (this._wars.has(this.warKey(ally, aggressor))) continue;
       if (this.treatyState(ally, aggressor) !== null) continue;
       if (this.isBirthShieldProtected(aggressor)) continue;
+      // No suicide: too weak to fight this aggressor, stays out.
+      if (!joiners.has(ally)) continue;
       this.registerWarDeclaration(
         ally,
         aggressor,
@@ -1854,7 +1939,16 @@ export class GameImpl implements Game {
       this.registerWarDeclaration(declarer, target, true);
       return true;
     }
-    this.registerWarDeclaration(declarer, target);
+    // Deliberate declaration: reputation cost (waived inside for
+    // ultimatum just cause / a known-aggressor target).
+    this.registerWarDeclaration(
+      declarer,
+      target,
+      false,
+      true,
+      undefined,
+      OFFENSIVE_WAR_REPUTATION_COST,
+    );
     return true;
   }
 
@@ -2155,6 +2249,10 @@ export class GameImpl implements Game {
       // cycling cannot farm it.
       accepter.awardGeneralXp(GENERAL_XP_AWARDS.peaceMade, "diplomacy");
       proposer.awardGeneralXp(GENERAL_XP_AWARDS.peaceMade, "diplomacy");
+      // Living reputation: agreed peace after real fighting earns
+      // trust credit on both sides (same anti-farm gate as XP).
+      accepter.addReputationCredit(PEACE_REPUTATION_CREDIT);
+      proposer.addReputationCredit(PEACE_REPUTATION_CREDIT);
     }
     this._peaceProposals.delete(this.warKey(accepter, proposer));
     // Attacks already marching between the pair stand down, and the
@@ -2771,6 +2869,10 @@ export class GameImpl implements Game {
       // General XP: a treaty kept to its natural expiry (fatia 4).
       a.awardGeneralXp(GENERAL_XP_AWARDS.treatyKept, "diplomacy");
       b.awardGeneralXp(GENERAL_XP_AWARDS.treatyKept, "diplomacy");
+      // Living reputation: a treaty honored to expiry earns
+      // trust credit on both sides.
+      a.addReputationCredit(TREATY_KEPT_REPUTATION_CREDIT);
+      b.addReputationCredit(TREATY_KEPT_REPUTATION_CREDIT);
       for (const [me, other] of [
         [a, b],
         [b, a],

@@ -47,15 +47,19 @@ describe("destroyer vs warship duel (29/12j)", () => {
     expect(config.destroyerTorpedoCooldown()).toBe(50);
     expect(config.submarineTorpedoDamage()).toBe(800);
     expect(game.unitInfo(UnitType.Destroyer).maxHealth).toBe(750);
-    const shots = (hp: number, dmg: number) => Math.ceil(hp / dmg);
-    // Destroyer torpedoes: warship 3, carrier 2, destroyer 2, sub 2.
-    expect([1000, 900, 750, 500].map((hp) => shots(hp, 450))).toEqual([
-      3, 2, 2, 2,
-    ]);
-    // Submarine torpedoes: warship 2, carrier 2, destroyer 1, sub 1.
-    expect([1000, 900, 750, 500].map((hp) => shots(hp, 800))).toEqual([
-      2, 2, 1, 1,
-    ]);
+    // Slice B damage table (hitkill vs coast guard, cap vs sub).
+    const shots = (base: number, type: UnitType, hp: number) =>
+      Math.ceil(hp / config.torpedoDamage(base, type, hp));
+    const hulls: [UnitType, number][] = [
+      [UnitType.Warship, 1000],
+      [UnitType.AircraftCarrier, 900],
+      [UnitType.Destroyer, 750],
+      [UnitType.Submarine, 500],
+    ];
+    // Destroyer torpedoes: warship 1, carrier 2, destroyer 2, sub 2.
+    expect(hulls.map(([t, hp]) => shots(450, t, hp))).toEqual([1, 2, 2, 2]);
+    // Submarine torpedoes: warship 1, carrier 2, destroyer 1, sub 2.
+    expect(hulls.map(([t, hp]) => shots(800, t, hp))).toEqual([1, 2, 1, 2]);
   });
 
   test("straight duel at close range: the expensive destroyer wins", () => {
@@ -80,9 +84,8 @@ describe("destroyer vs warship duel (29/12j)", () => {
 
 describe("naval blockade capture (29/12j)", () => {
   async function anchoredDestroyer() {
-    const { DefensiveLineExecution } = await import(
-      "@openfront/engine/execution/DefensiveLineExecution"
-    );
+    const { DefensiveLineExecution } =
+      await import("@openfront/engine/execution/DefensiveLineExecution");
     const config = game.config() as import("./util/TestConfig").TestConfig;
     config.setStrongDiplomacy(true);
     config.setWarDeclarationWarningTicks(10);
@@ -137,12 +140,10 @@ describe("naval blockade capture (29/12j)", () => {
 
 describe("blockade passage: peace routes around or returns unpaid (29/12j)", () => {
   async function blockade(radius: number) {
-    const { DefensiveLineExecution } = await import(
-      "@openfront/engine/execution/DefensiveLineExecution"
-    );
-    const { TradeShipExecution } = await import(
-      "@openfront/engine/execution/TradeShipExecution"
-    );
+    const { DefensiveLineExecution } =
+      await import("@openfront/engine/execution/DefensiveLineExecution");
+    const { TradeShipExecution } =
+      await import("@openfront/engine/execution/TradeShipExecution");
     const config = game.config() as import("./util/TestConfig").TestConfig;
     config.setStrongDiplomacy(true);
     config.setBirthShieldTicks(0);

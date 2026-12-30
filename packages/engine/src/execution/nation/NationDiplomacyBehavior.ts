@@ -5,6 +5,7 @@ import {
   Versioned,
 } from "@openfront/engine-lib/snapshot/SnapshotType";
 import { z } from "zod";
+import { LOW_REPUTATION_THRESHOLD } from "../../game/DiplomacyRules";
 import { Game, Player } from "../../game/Game";
 import type {
   SnapshotReader,
@@ -404,8 +405,9 @@ export class NationDiplomacyBehavior {
     if (this.game.betrayalsAgainst(this.player, other) > 0) score += 4;
     const leader = coalitionLeader(this.game);
     if (leader !== null && leader === other) score += 4;
-    if (other.reputation() < 50) score += 2;
+    if (other.reputation() < LOW_REPUTATION_THRESHOLD) score += 3;
     else if (other.reputation() < 75) score += 1;
+    else if (other.reputation() >= 90) score -= 1;
     if (this.game.hasUltimatumJustCause(this.player, other)) score += 2;
     const relation = this.player.relation(other);
     if (relation === Relation.Hostile) score += 2;
@@ -541,7 +543,11 @@ export class NationDiplomacyBehavior {
   /**
    * Declare war on our own initiative only in the cases the
    * strategic layer exists for: a bordering runaway leader we can
-   * plausibly pressure, a bordering betrayer we remember, or a
+   * plausibly pressure, a bordering betrayer we remember, a
+   * bordering known aggressor (living reputation < 50: repeated
+   * deliberate wars / broken treaties — declaring on them costs
+   * no reputation, and warTargetScore still gates by
+   * personality, so merchants/isolationists stay out), or a
    * bordering traitor exposed for a fresh betrayal (anyone may
    * declare on them with no warning and no reputation cost, so
    * the coalition punishes together). Normal
@@ -562,7 +568,16 @@ export class NationDiplomacyBehavior {
         this.game.hasUltimatumJustCause(this.player, other) &&
         (personalityOf(this.player) === "expansionist" ||
           personalityOf(this.player) === "vengeful");
-      if (!isLeader && !betrayedMe && !justCause && !exposed) continue;
+      const knownAggressor = other.reputation() < LOW_REPUTATION_THRESHOLD;
+      if (
+        !isLeader &&
+        !betrayedMe &&
+        !justCause &&
+        !exposed &&
+        !knownAggressor
+      ) {
+        continue;
+      }
       if (this.player.isAlliedWith(other) || this.player.isOnSameTeam(other)) {
         continue;
       }

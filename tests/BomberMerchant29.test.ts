@@ -188,10 +188,9 @@ describe("torpedoes (29/12f)", () => {
     bob.buildUnit(UnitType.Port, game.ref(7, 12), {});
   });
 
-  test("ordered torpedo: sub ordered from outside range closes on a fleeing warship and hits for 800", async () => {
-    const { SubmarineExecution } = await import(
-      "@openfront/engine/execution/SpecialNavalExecution"
-    );
+  test("ordered torpedo: sub ordered from outside range closes on a fleeing warship and sinks it (slice B hitkill)", async () => {
+    const { SubmarineExecution } =
+      await import("@openfront/engine/execution/SpecialNavalExecution");
     const { TestConfig } = await import("./util/TestConfig");
     (game.config() as InstanceType<typeof TestConfig>).setTorpedoRange(3);
     const sub = alice.buildUnit(UnitType.Submarine, game.ref(9, 7), {
@@ -214,13 +213,12 @@ describe("torpedoes (29/12f)", () => {
       warship.move(game.ref(x, 7));
       executeTicks(game, 1);
     }
-    expect(warship.maxHealth() - warship.health()).toBe(800);
+    expect(warship.isActive()).toBe(false);
   });
 
   test("salvo by level: level-2 sub sinks a warship in one salvo", async () => {
-    const { SubmarineExecution } = await import(
-      "@openfront/engine/execution/SpecialNavalExecution"
-    );
+    const { SubmarineExecution } =
+      await import("@openfront/engine/execution/SpecialNavalExecution");
     const port = alice.units(UnitType.Port)[0];
     port.increaseLevel();
     const sub = alice.buildUnit(UnitType.Submarine, game.ref(10, 7), {
@@ -238,9 +236,8 @@ describe("torpedoes (29/12f)", () => {
   });
 
   test("destroyer torpedo: 450 a hit, two hits sink the sub (29/12g)", async () => {
-    const { DestroyerExecution, SubmarineExecution } = await import(
-      "@openfront/engine/execution/SpecialNavalExecution"
-    );
+    const { DestroyerExecution, SubmarineExecution } =
+      await import("@openfront/engine/execution/SpecialNavalExecution");
     const sub = bob.buildUnit(UnitType.Submarine, game.ref(12, 7), {
       patrolTile: game.ref(12, 7),
     });
@@ -264,11 +261,9 @@ describe("carrier fragility (29/12f)", () => {
       [playerInfo("alice", PlayerType.Human)],
     );
     alice = game.player("alice");
-    const carrier = alice.buildUnit(
-      UnitType.AircraftCarrier,
-      game.ref(12, 7),
-      { patrolTile: game.ref(12, 7) },
-    );
+    const carrier = alice.buildUnit(UnitType.AircraftCarrier, game.ref(12, 7), {
+      patrolTile: game.ref(12, 7),
+    });
     expect(carrier.maxHealth()).toBe(900);
     expect(carrier.maxHealth()).toBeLessThan(
       game.unitInfo(UnitType.Warship).maxHealth ?? 0,
@@ -286,9 +281,7 @@ describe("aircraft damage scales smoothly by level (29/12f)", () => {
     const config = game.config();
     const fighter = [1, 2, 3, 4, 5, 6].map((l) => config.fighterDamage(l));
     const bomber = [1, 2, 3, 4, 5, 6].map((l) => config.bomberDamage(l));
-    const carrier = [1, 2, 3, 4, 5, 6].map((l) =>
-      config.carrierPlaneDamage(l),
-    );
+    const carrier = [1, 2, 3, 4, 5, 6].map((l) => config.carrierPlaneDamage(l));
     expect(fighter).toEqual([175, 200, 225, 250, 275, 275]);
     expect(bomber).toEqual([450, 500, 550, 600, 650, 650]);
     expect(carrier).toEqual([300, 340, 380, 420, 460, 460]);
@@ -332,9 +325,8 @@ describe("submarine torpedo sinks ANY ship type (Matheus 29/12)", () => {
   ];
   for (const type of shipTypes) {
     test(`ordered torpedo hits ${type}`, async () => {
-      const { SubmarineExecution } = await import(
-        "@openfront/engine/execution/SpecialNavalExecution"
-      );
+      const { SubmarineExecution } =
+        await import("@openfront/engine/execution/SpecialNavalExecution");
       const sub = alice.buildUnit(UnitType.Submarine, game.ref(9, 7), {
         patrolTile: game.ref(9, 7),
       });
@@ -347,8 +339,11 @@ describe("submarine torpedo sinks ANY ship type (Matheus 29/12)", () => {
         new SpecialAttackExecution(alice, sub.id(), target.id()),
       );
       executeTicks(game, 30);
-      // Sunk outright (trade/transport/destroyer/sub) or took the full 800 torpedo.
-      expect(!target.isActive() || hpBefore - target.health() >= 800).toBe(
+      // Sunk outright (warship/trade/transport hitkill, destroyer
+      // 800 > 750) or took the torpedo damage for its hull:
+      // carrier 800, submarine capped at 450 (slice B).
+      const expected = type === UnitType.Submarine ? 450 : 800;
+      expect(!target.isActive() || hpBefore - target.health() >= expected).toBe(
         true,
       );
       // Firing revealed the submarine (10s rule kept).

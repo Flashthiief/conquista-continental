@@ -123,6 +123,11 @@ import {
  * Naval level = home-port level for every ship here and the
  * warship (see game/NavalLevel.ts for the frozen/rebase rule).
  *
+ * Torpedoes (slice B): real fuel-limited homing projectiles
+ * (PendingTorpedo below) — one hit sinks a coast guard / trade /
+ * transport hull, never a destroyer or submarine outright, and a
+ * ship fleeing from the range limit outruns the fuel and escapes.
+ *
  * Every shot at a real player goes through the strong-diplomacy gate
  * (birth shield, war declaration + 60s warning, treaty break -30
  * reputation) exactly like land/boat/nuke attacks. Tribes/neutral and
@@ -133,6 +138,27 @@ import {
 
 /** Ticks between gate re-attempts against the same player (anti-spam). */
 const GATE_RETRY_TICKS = 50;
+
+/**
+ * A torpedo in the water (pack 30/12, slice B). Real homing
+ * projectile with limited fuel: it steers at the target's current
+ * tile every tick at config.torpedoSpeed() and dies when its
+ * travel budget (config.torpedoMaxTravelDistance, 1.2x launch
+ * range) runs out — a ship fleeing from the range limit escapes,
+ * there is no infinite homing. Position is float tiles (tile
+ * centres are x+0.5); damage is the base points, resolved through
+ * config.torpedoDamage (hitkill vs smaller hulls) on impact.
+ * Owned by the shooter's execution, so it keeps flying while the
+ * shooter manoeuvres/repairs; if the shooter dies the execution
+ * is pruned and its torpedoes die with it.
+ */
+interface PendingTorpedo {
+  targetId: number;
+  x: number;
+  y: number;
+  fuelLeft: number;
+  damage: number;
+}
 /** How far from its patrol tile a special ship wanders. */
 const PATROL_RADIUS = 45;
 
@@ -157,6 +183,14 @@ abstract class SpecialNavalExecution implements Execution {
   protected salvoRemaining = 0;
   protected salvoNextTick = 0;
   protected lastGunTick = -10_000;
+  /** Torpedoes this ship has in the water (slice B). */
+  protected torpedoes: PendingTorpedo[] = [];
+  /** Last observed tile/tick per torpedo target, for the fuel
+   *  fire-control prediction (target velocity estimate). */
+  protected targetMotion = new Map<
+    number,
+    { x: number; y: number; tick: number }
+  >();
   protected lastClearTick = -10_000;
   protected lastAaTick = -10_000;
   /** Last blockade capture tick (destroyer defensive line). */
@@ -246,7 +280,12 @@ abstract class SpecialNavalExecution implements Execution {
   }
 
   tick(_ticks: number): void {
-    if (this.unit === undefined || !this.unit.isActive()) return;
+    if (this.unit === undefined) return;
+    // Torpedoes already in the water keep running whatever the
+    // shooter does this tick (repair retreat, river escape, even
+    // sinking — until the execution is pruned with the hull).
+    this.tickTorpedoes();
+    if (!this.unit.isActive()) return;
     if (this.unit.health() <= 0) {
       this.unit.delete();
       return;
@@ -501,6 +540,26 @@ abstract class SpecialNavalExecution implements Execution {
         this.unit.updateWarshipState({ orderedAttackBlock: undefined });
       }
       this.fireOrdered(target);
+      // Torpedo ships keep closing inside the outer fifth of
+      // torpedo range (slice B): a fleeing hull there is beyond
+      // the fuel's intercept reach and the shot is held, so
+      // stopping at the range limit would oscillate forever
+      // without ever firing. Closing at pursuit headway brings
+      // the intercept inside the fuel budget.
+      if (
+        (this.unitType === UnitType.Submarine ||
+          this.unitType === UnitType.Destroyer) &&
+        target.isActive() &&
+        distSq > range * 0.8 * (range * 0.8)
+      ) {
+        const dest = this.mg.isWater(target.tile())
+          ? target.tile()
+          : this.nearestWaterTo(target.tile());
+        if (dest !== undefined) {
+          this.moveToward(dest);
+          if (this.mg.ticks() % 2 === 0) this.moveToward(dest);
+        }
+      }
       return true;
     }
     if (state.orderedMoveTile !== undefined) {
@@ -735,6 +794,134 @@ abstract class SpecialNavalExecution implements Execution {
           : points;
       target.modifyHealth(-dealt, owner);
     }
+  }
+
+  /**
+   * Torpedo fire control (slice B): true when the predicted
+   * intercept travel fits the fuel budget. A ship fleeing at full
+   * speed from the 75-tile range limit needs ~107 tiles of travel
+   * against 90 of fuel, so the shot is HELD (no cooldown spent)
+   * and the shooter keeps closing instead of wasting torpedoes
+   * that die short — an anchored line destroyer, which cannot
+   * close, simply never torpedoes that fleeing hull (its cannon
+   * still fires). A stationary/approaching hull at the limit is
+   * fired on at once. Velocity is estimated from the target's
+   * observed tile movement; on first sight the target is assumed
+   * to be fleeing directly away at full ship speed, so a
+   * max-range shot waits one tick to confirm the hull's motion.
+   * A target that only starts fleeing after launch can still
+   * outrun the fuel and escape — that is the fuel rule working.
+   */
+  protected torpedoFuelAllows(target: Unit, range: number): boolean {
+    const config = this.mg.config();
+    const tx = this.mg.x(target.tile()) + 0.5;
+    const ty = this.mg.y(target.tile()) + 0.5;
+    const prev = this.targetMotion.get(target.id());
+    const dt = prev === undefined ? 0 : this.mg.ticks() - prev.tick;
+    let velX: number;
+    let velY: number;
+    if (prev !== undefined && dt > 0 && dt <= 10) {
+      velX = (tx - prev.x) / dt;
+      velY = (ty - prev.y) / dt;
+    } else {
+      // First sight (or stale): assume fleeing directly away.
+      const dx = tx - (this.mg.x(this.unit.tile()) + 0.5);
+      const dy = ty - (this.mg.y(this.unit.tile()) + 0.5);
+      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+      velX = dx / dist;
+      velY = dy / dist;
+    }
+    if (dt !== 0 || prev === undefined) {
+      this.targetMotion.set(target.id(), {
+        x: tx,
+        y: ty,
+        tick: this.mg.ticks(),
+      });
+    }
+    const rx = tx - (this.mg.x(this.unit.tile()) + 0.5);
+    const ry = ty - (this.mg.y(this.unit.tile()) + 0.5);
+    const speed = config.torpedoSpeed();
+    const qa = velX * velX + velY * velY - speed * speed;
+    const qb = 2 * (rx * velX + ry * velY);
+    const qc = rx * rx + ry * ry;
+    const disc = qb * qb - 4 * qa * qc;
+    if (disc < 0 || qa === 0) return false;
+    let interceptTicks = Infinity;
+    for (const t of [
+      (-qb - Math.sqrt(disc)) / (2 * qa),
+      (-qb + Math.sqrt(disc)) / (2 * qa),
+    ]) {
+      if (t >= 0 && t < interceptTicks) interceptTicks = t;
+    }
+    return interceptTicks * speed <= config.torpedoMaxTravelDistance(range);
+  }
+
+  /**
+   * Launch a torpedo at `target` (slice B): the diplomacy gate was
+   * already passed by the caller at launch; damage lands only if
+   * the torpedo reaches the hull before its fuel runs out. The
+   * client sees the launch through weaponReadyTick (the caller
+   * marks the reload) + targetUnitId, which is what CombatFx
+   * draws the wake from, with the same speed/fuel numbers.
+   */
+  protected launchTorpedo(
+    target: Unit,
+    baseDamage: number,
+    range: number,
+  ): void {
+    this.unit.setTargetUnit(target);
+    this.unit.updateWarshipState({ isInCombat: true });
+    this.torpedoes.push({
+      targetId: target.id(),
+      x: this.mg.x(this.unit.tile()) + 0.5,
+      y: this.mg.y(this.unit.tile()) + 0.5,
+      fuelLeft: this.mg.config().torpedoMaxTravelDistance(range),
+      damage: baseDamage,
+    });
+  }
+
+  /** Steer every torpedo in the water one tick; impact or fizzle. */
+  private tickTorpedoes(): void {
+    if (this.torpedoes.length === 0) return;
+    const config = this.mg.config();
+    const speed = config.torpedoSpeed();
+    const remaining: PendingTorpedo[] = [];
+    for (const torpedo of this.torpedoes) {
+      const target = this.mg.unit(torpedo.targetId);
+      // Target gone, captured to our side, or peace/alliance signed
+      // mid-flight: the torpedo self-destructs (no passive betrayal
+      // by a weapon already in the water).
+      if (
+        target === undefined ||
+        !target.isActive() ||
+        target.owner() === this.unit.owner() ||
+        this.unit.owner().isFriendly(target.owner())
+      ) {
+        continue;
+      }
+      const tx = this.mg.x(target.tile()) + 0.5;
+      const ty = this.mg.y(target.tile()) + 0.5;
+      const dx = tx - torpedo.x;
+      const dy = ty - torpedo.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const step = Math.min(speed, torpedo.fuelLeft);
+      if (dist <= step) {
+        // Impact: hitkill vs smaller hulls, capped vs a submarine,
+        // base damage otherwise (config.torpedoDamage).
+        this.damage(
+          target,
+          config.torpedoDamage(torpedo.damage, target.type(), target.health()),
+        );
+        continue;
+      }
+      torpedo.x += (dx / dist) * step;
+      torpedo.y += (dy / dist) * step;
+      torpedo.fuelLeft -= step;
+      // Fuel out short of the hull: it dies in the water. A ship
+      // fleeing from the range limit escapes exactly here.
+      if (torpedo.fuelLeft > 0) remaining.push(torpedo);
+    }
+    this.torpedoes = remaining;
   }
 
   /**
@@ -997,6 +1184,11 @@ abstract class SpecialNavalExecution implements Execution {
           : waterPathFinderState(this.pathfinder),
       buildTicksLeft: this.buildTicksLeft,
       lastShotTick: this.lastShotTick,
+      torpedoes: this.torpedoes.map((t) => ({ ...t })),
+      targetMotion: [...this.targetMotion.entries()].map(([id, m]) => ({
+        id,
+        ...m,
+      })),
       salvoRemaining: this.salvoRemaining,
       salvoNextTick: this.salvoNextTick,
       lastGunTick: this.lastGunTick,
@@ -1025,6 +1217,10 @@ abstract class SpecialNavalExecution implements Execution {
     }
     this.buildTicksLeft = s.buildTicksLeft;
     this.lastShotTick = s.lastShotTick;
+    this.torpedoes = (s.torpedoes ?? []).map((t) => ({ ...t }));
+    this.targetMotion = new Map(
+      (s.targetMotion ?? []).map(({ id, x, y, tick }) => [id, { x, y, tick }]),
+    );
     this.salvoRemaining = s.salvoRemaining ?? 0;
     this.salvoNextTick = s.salvoNextTick ?? 0;
     this.lastGunTick = s.lastGunTick;
@@ -1054,6 +1250,21 @@ const SpecialNavalStateSchema = z.object({
   pathfinder: WaterPathFinderSchema.nullable(),
   buildTicksLeft: zInt(),
   lastShotTick: zInt(),
+  // Optional so snapshots from before torpedo flight (slice B) restore.
+  torpedoes: z
+    .array(
+      z.object({
+        targetId: zInt(),
+        x: z.number(),
+        y: z.number(),
+        fuelLeft: z.number(),
+        damage: zInt(),
+      }),
+    )
+    .optional(),
+  targetMotion: z
+    .array(z.object({ id: zInt(), x: z.number(), y: z.number(), tick: zInt() }))
+    .optional(),
   // Optional so snapshots from before the staggered salvo restore.
   salvoRemaining: zInt().optional(),
   salvoNextTick: zInt().optional(),
@@ -1127,6 +1338,12 @@ export class SubmarineExecution extends SpecialNavalExecution {
     if (this.salvoRemaining > 0) {
       if (this.mg.ticks() < this.salvoNextTick) return;
       if (!this.gateAllows(target.owner())) return;
+      // Fuel fire control: hold the torpedo (salvo kept) while the
+      // target flees beyond intercept reach; the ordered pursuit
+      // keeps closing meanwhile.
+      if (!this.torpedoFuelAllows(target, config.submarineTorpedoRange())) {
+        return;
+      }
       this.fireSalvoTorpedo(target);
       return;
     }
@@ -1135,7 +1352,8 @@ export class SubmarineExecution extends SpecialNavalExecution {
         this.lastShotTick,
         config.submarineTorpedoCooldown(),
       ) &&
-      this.gateAllows(target.owner())
+      this.gateAllows(target.owner()) &&
+      this.torpedoFuelAllows(target, config.submarineTorpedoRange())
     ) {
       this.salvoRemaining = config.submarineTorpedoesPerSalvo(
         navalLevelOf(this.unit),
@@ -1154,7 +1372,11 @@ export class SubmarineExecution extends SpecialNavalExecution {
     // the reveal window (an enemy destroyer can then hunt it with
     // sonar + torpedo; shells/planes still cannot hurt it).
     this.reveal();
-    this.damage(target, config.submarineTorpedoDamage());
+    this.launchTorpedo(
+      target,
+      config.submarineTorpedoDamage(),
+      config.submarineTorpedoRange(),
+    );
     if (this.salvoRemaining > 0) {
       this.salvoNextTick =
         this.mg.ticks() + config.submarineSalvoIntervalTicks();
@@ -1410,13 +1632,20 @@ export class DestroyerExecution extends SpecialNavalExecution {
         this.lastShotTick,
         config.destroyerTorpedoCooldown(),
       ) ||
-      !this.gateAllows(target.owner())
+      !this.gateAllows(target.owner()) ||
+      // Fuel fire control: held, not wasted, vs a fleeing hull
+      // beyond intercept reach (the cannon still fires).
+      !this.torpedoFuelAllows(target, config.destroyerTorpedoRange())
     ) {
       return false;
     }
     this.lastShotTick = this.mg.ticks();
     this.markWeaponFired(config.destroyerTorpedoCooldown());
-    this.damage(target, this.defensiveDamage(config.destroyerTorpedoDamage()));
+    this.launchTorpedo(
+      target,
+      this.defensiveDamage(config.destroyerTorpedoDamage()),
+      config.destroyerTorpedoRange(),
+    );
     return true;
   }
 
@@ -1688,9 +1917,8 @@ export class DestroyerExecution extends SpecialNavalExecution {
         candidate.owner().type() === PlayerType.Bot ||
         this.mg.isWarActive(this.unit.owner(), candidate.owner()),
     );
-    if (torpTarget !== undefined) {
-      this.fireTorpedo(torpTarget);
-    }
+    const torpedoFired =
+      torpTarget !== undefined && this.fireTorpedo(torpTarget);
 
     // 5) Normal fast cannon (pack 30/12, item 2), firing alongside
     // the torpedo. Planes are
@@ -1724,7 +1952,10 @@ export class DestroyerExecution extends SpecialNavalExecution {
     // as an ordered hunt) instead of wandering. Peacetime and
     // trade ships never trigger the chase; the defensive-line
     // branch above still never leaves its anchor.
-    if (torpTarget === undefined) {
+    // Also close when the torpedo was held by fuel fire control
+    // (fleeing hull at the range limit) or is reloading: stopping
+    // at the limit would never bring the intercept inside fuel.
+    if (!torpedoFired) {
       const closing = this.findTarget(
         [
           UnitType.AircraftCarrier,
@@ -1738,7 +1969,13 @@ export class DestroyerExecution extends SpecialNavalExecution {
           candidate.owner().type() === PlayerType.Bot ||
           this.mg.isWarActive(this.unit.owner(), candidate.owner()),
       );
-      if (closing !== undefined) {
+      if (
+        closing !== undefined &&
+        // Already well inside torpedo range: hold position and
+        // let the reload finish instead of ramming the target.
+        this.mg.euclideanDistSquared(this.unit.tile(), closing.tile()) >
+          (config.destroyerTorpedoRange() * 0.8) ** 2
+      ) {
         this.unit.setTargetUnit(closing);
         this.moveToward(closing.tile());
         if (this.mg.ticks() % 2 === 0) this.moveToward(closing.tile());

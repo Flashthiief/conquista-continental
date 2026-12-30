@@ -205,7 +205,7 @@ describe("29/12 item 1: only destroyer torpedo and submarine torpedo hurt a subm
 
     const sub = spawnSub(bob, 12, 7);
     spawnDestroyer(alice, 10, 7);
-    executeTicks(game, 2);
+    executeTicks(game, 5); // torpedo flight (slice B)
     expect(sub.health()).toBe(50);
     executeTicks(game, 90);
     expect(sub.isActive()).toBe(false);
@@ -221,7 +221,7 @@ describe("29/12 item 1: only destroyer torpedo and submarine torpedo hurt a subm
     expect(sub.health()).toBe(50);
   });
 
-  test("submarine vs submarine: ordered torpedo salvo sinks it (500 = full HP)", () => {
+  test("submarine vs submarine: not a one-hit kill, second salvo sinks it (slice B)", () => {
     const target = spawnSub(bob, 12, 7);
     const hunter = spawnSub(alice, 10, 7);
     // No order yet: stealth rule, no reflex torpedo.
@@ -230,7 +230,13 @@ describe("29/12 item 1: only destroyer torpedo and submarine torpedo hurt a subm
     game.addExecution(
       new SpecialAttackExecution(alice, hunter.id(), target.id()),
     );
-    executeTicks(game, 3);
+    // Torpedo damage vs a submarine is capped at 450 (slice B):
+    // the 800 base salvo leaves it at 50 HP, alive.
+    executeTicks(game, 5);
+    expect(target.isActive()).toBe(true);
+    expect(target.health()).toBe(50);
+    // Second salvo after the 120-tick cooldown sinks it.
+    executeTicks(game, 130);
     expect(target.isActive()).toBe(false);
   });
 });

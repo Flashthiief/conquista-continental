@@ -31,8 +31,12 @@ import markerFragSrc from "../shaders/fog/marker.frag.glsl?raw";
 import markerVertSrc from "../shaders/fog/marker.vert.glsl?raw";
 import overlayVertSrc from "../shaders/map-overlay/overlay.vert.glsl?raw";
 
-/** Darkening alpha outside vision: readable silhouette, clearly fog. */
-export const FOG_DARKEN_ALPHA = 0.58;
+/**
+ * Darkening alpha outside vision (slice A: 0.58 → 0.34). Light
+ * enough that terrain/territory colours stay legible on the far
+ * side of the map, dark enough to read as fog at a glance.
+ */
+export const FOG_DARKEN_ALPHA = 0.34;
 
 const FRIENDLY_TEX_W = 4096; // covers the 12-bit smallID range
 

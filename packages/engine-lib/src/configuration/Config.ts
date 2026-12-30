@@ -1,5 +1,7 @@
 import {
   Difficulty,
+  GameMapSize,
+  GameMapType,
   GameType,
   PlayerType,
   Tick,
@@ -668,10 +670,12 @@ export class Config {
    * destroyers were losing to normal warships; a torpedo that
    * connects is devastating, above all to smaller hulls) —
    * still below the submarine specialist (800/salvo, stealth).
-   * Breakpoints at 450: warship (1000 HP) 3 torpedoes, carrier
-   * (900) 2, destroyer (750) 2, submarine (500) 2 — a caught
-   * submarine dies in ~5s of sustained contact but can still break
-   * away if it leaves the torpedo range between shots.
+   * Breakpoints (slice B, torpedoDamage): warship/trade/transport
+   * 1 torpedo (hitkill), carrier (900) 2, destroyer (750) 2,
+   * submarine (500, capped at 450) 2 — a caught submarine dies in
+   * ~5s of sustained contact but can still break away if it
+   * leaves the torpedo range between shots, and a ship fleeing
+   * from the range limit outruns the torpedo's fuel entirely.
    * Range 60 -> 75 (rodada 29/12n): Matheus found destroyer/sub
    * attacks reading as disobedient at 60; sonar rose to 95 in the
    * same round so the counter relation (sonar > sub torpedo) holds.
@@ -769,10 +773,11 @@ export class Config {
    * Damage raised 350 -> 500 (rodada 28/12) -> 650 (29/12g) ->
    * 800 (29/12j, Matheus: a torpedo that connects is devastating,
    * above all to smaller hulls). Shots to sink at level 1
-   * (one torpedo per salvo): warship (1000 HP) 2, carrier (900) 2,
-   * destroyer (750) 1, submarine (500) 1. Higher naval level fires
-   * a bigger salvo at once (submarineTorpedoesPerSalvo), so a
-   * level-2 salvo (1600) sinks a warship or a carrier outright —
+   * (one torpedo per salvo, slice B torpedoDamage): warship /
+   * trade / transport 1 (hitkill), carrier (900) 2, destroyer
+   * (750) 1, submarine (500, capped at 450) 2. Higher naval level
+   * fires a bigger salvo at once (submarineTorpedoesPerSalvo), so
+   * a level-2 salvo (1600) sinks a carrier outright —
    * the reward for upgrading the home port, paid for by the 10s
    * reveal after firing. Still the strongest torpedo in the game:
    * the destroyer's is 450 (see destroyerTorpedoDamage).
@@ -799,6 +804,56 @@ export class Config {
   /** Torpedoes per salvo by naval level: = level, capped at 3. */
   submarineTorpedoesPerSalvo(navalLevel: number): number {
     return Math.min(3, Math.max(1, navalLevel));
+  }
+  /**
+   * Torpedo flight + fuel (pack 30/12, slice B): a torpedo is a
+   * real homing projectile now, not instant damage. It runs at
+   * torpedoSpeed tiles/tick (10/3 ≈ 3.33, so a max-range 75-tile
+   * shot takes ~2.3s — the flight the CombatFx wake already drew)
+   * and its fuel is torpedoMaxTravelDistance: 1.2x the launch
+   * range (90 tiles / ~2.7s at full range), then it dies in the
+   * water. A ship at the range limit fleeing at full speed (1
+   * tile/tick) needs ~107 tiles of torpedo travel to be caught,
+   * so it escapes; a stationary ship at the limit (75) or one
+   * fleeing from inside ~63 tiles is still hit. No infinite
+   * homing, and the wake FX uses the same speed/fuel numbers.
+   */
+  torpedoSpeed(): number {
+    return 10 / 3;
+  }
+  torpedoMaxTravelDistance(range: number): number {
+    return range * 1.2;
+  }
+  /**
+   * Torpedo damage by target hull (pack 30/12, slice B): one
+   * torpedo sinks the smaller hulls outright — coast guard
+   * (Warship), trade ship and transport are a HITKILL, floored at
+   * the victim's remaining health like a mine (veteran warships
+   * included). The special hulls are not: destroyer vs destroyer
+   * stays 450 vs 750 HP (2 hits) and a submarine (500 HP) takes
+   * at most 450 from any torpedo, so sub vs sub (800 base) and an
+   * anchored destroyer's +25% torpedo (562) also need 2 hits.
+   * Carrier keeps the base damage (destroyer 450 / sub 800, 2
+   * hits either way); sub vs destroyer stays the specialist's
+   * 800 vs 750 one-hit breakpoint. The destroyer cannon is
+   * untouched (60/1s, normal damage against everything).
+   */
+  torpedoDamage(
+    baseDamage: number,
+    targetType: UnitType,
+    targetHealth: number,
+  ): number {
+    if (
+      targetType === UnitType.Warship ||
+      targetType === UnitType.TradeShip ||
+      targetType === UnitType.TransportShip
+    ) {
+      return Math.max(baseDamage, targetHealth);
+    }
+    if (targetType === UnitType.Submarine) {
+      return Math.min(baseDamage, 450);
+    }
+    return baseDamage;
   }
   /**
    * Ticks a stealth unit (submarine/mines) stays visible to enemies
@@ -1049,17 +1104,92 @@ export class Config {
   // --- Pack 30/12 (itens 3/4/7/8/9/10) ---
 
   /**
-   * Hard alive caps per player (item 7): at most 20 aircraft
-   * carriers and a generous 30 airfields. The cap is a hull/base
-   * count, not a price: it holds even with infinite gold (cost 0
-   * does not buy a 21st carrier). Upgrading an existing airfield
-   * at the cap stays allowed; only a NEW hull/base is refused.
-   * Other types are uncapped here (price curves pace them).
+   * Hard alive caps per player (slice C, item 1 — replaces the
+   * fixed 30 airfields / 20 carriers). The cap is proportional to
+   * BOTH the map's scope and the player's territory, with a
+   * minimum available from the start:
+   *
+   *   cap = min(ceiling, minimum + floor(2 * ceiling * landShare))
+   *   landShare = player tiles / total land tiles (0..1)
+   *
+   * Scope ceilings (airfield/carrier): world maps 48/32,
+   * continental maps (South America, Americas, Africa, Asia,
+   * Europe, North America, Oceania, Antarctica) 24/16, every
+   * other (regional/custom) map 16/10. Scope, not raw tile count:
+   * South America is drawn at a finer resolution than World (more
+   * land tiles) but is the smaller game, so it allows fewer.
+   * Compact map size halves the ceiling (never below the
+   * minimum). Minimums: 4 airfields / 3 carriers at spawn, so a
+   * small nation can always field a token air force/navy; the
+   * ceiling is reached at 50% of the land. Examples (airfield):
+   * 10% land -> world 13, South America 8; 25% -> 28 vs 16.
+   *
+   * The cap is a hull/base count, not a price: it holds even with
+   * infinite gold. Upgrading an existing airfield at the cap
+   * stays allowed; only a NEW hull/base is refused, and losing
+   * territory never deletes existing units — it only blocks new
+   * ones until the count is back under the cap. Other types are
+   * uncapped here (price curves pace them). Without a player /
+   * land total (legacy callers) the scope ceiling is returned.
    */
-  maxUnitsPerPlayer(type: UnitType): number {
-    if (type === UnitType.AircraftCarrier) return 20;
-    if (type === UnitType.Airfield) return 30;
-    return Number.POSITIVE_INFINITY;
+  maxUnitsPerPlayer(
+    type: UnitType,
+    player?: PlayerLike,
+    totalLandTiles?: number,
+  ): number {
+    if (type !== UnitType.AircraftCarrier && type !== UnitType.Airfield) {
+      return Number.POSITIVE_INFINITY;
+    }
+    const minimum = type === UnitType.Airfield ? 4 : 3;
+    const scope = this.mapScope();
+    let ceiling =
+      scope === "world"
+        ? type === UnitType.Airfield
+          ? 48
+          : 32
+        : scope === "continental"
+          ? type === UnitType.Airfield
+            ? 24
+            : 16
+          : type === UnitType.Airfield
+            ? 16
+            : 10;
+    if (this._gameConfig.gameMapSize === GameMapSize.Compact) {
+      ceiling = Math.max(minimum, Math.ceil(ceiling / 2));
+    }
+    if (player === undefined || !totalLandTiles || totalLandTiles <= 0) {
+      return ceiling;
+    }
+    const landShare = Math.min(
+      1,
+      Math.max(0, player.numTilesOwned() / totalLandTiles),
+    );
+    return Math.min(ceiling, minimum + Math.floor(2 * ceiling * landShare));
+  }
+
+  /** Geographic scope of the configured map, for cap ceilings. */
+  private mapScope(): "world" | "continental" | "regional" {
+    switch (this._gameConfig.gameMap) {
+      case GameMapType.World:
+      case GameMapType.World4000:
+      case GameMapType.World10000:
+      case GameMapType.WorldInverted:
+      case GameMapType.GiantWorldMap:
+      case GameMapType.Dyslexdria:
+        return "world";
+      case GameMapType.SouthAmerica:
+      case GameMapType.Americas:
+      case GameMapType.NorthAmerica:
+      case GameMapType.Africa:
+      case GameMapType.Asia:
+      case GameMapType.Europe:
+      case GameMapType.EuropeClassic:
+      case GameMapType.Oceania:
+      case GameMapType.Antarctica:
+        return "continental";
+      default:
+        return "regional";
+    }
   }
 
   /**

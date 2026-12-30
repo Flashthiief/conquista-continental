@@ -31,8 +31,9 @@ import { executeTicks } from "./util/utils";
  * destroyer canhão normal rápido + torpedo; reparo em porto
  * próprio grátis / aliado pago por HP, só fora de combate e sem
  * perseguidor, parado e devagar, com bloqueios; navio <30% sai
- * da formação, repara e volta, ordem manual vence; teto 20
- * carriers / 30 aeródromos mesmo com ouro infinito; cooldown de
+ * da formação, repara e volta, ordem manual vence; teto
+ * proporcional de carriers/aeródromos (slice C) mesmo com ouro
+ * infinito; cooldown de
  * reposição bombardeiro 20s / caça 10s reduzindo com o nível do
  * aeródromo e preço fixo; caça defensor sobre o próprio
  * território com vantagem, fora 50/50; bombardeiro mirando o
@@ -256,13 +257,22 @@ describe("itens 3/4: ship repair at own/ally port", () => {
   });
 });
 
-describe("item 7: hard caps even with infinite gold", () => {
+describe("item 7: proportional caps even with infinite gold (slice C)", () => {
   beforeEach(setupSea);
 
-  test("max 20 carriers per player", () => {
+  test("carrier cap grows with territory (minimum at start)", () => {
     alice.conquer(game.ref(7, 2));
     alice.buildUnit(UnitType.Port, game.ref(7, 2), {});
-    for (let i = 0; i < 20; i++) {
+    // 8 of 128 land tiles on a continental map: cap = 3 + floor(2*16*8/128) = 5.
+    const cap = game
+      .config()
+      .maxUnitsPerPlayer(
+        UnitType.AircraftCarrier,
+        alice,
+        game.totalLandTiles(),
+      );
+    expect(cap).toBe(5);
+    for (let i = 0; i < cap; i++) {
       alice.buildUnit(UnitType.AircraftCarrier, game.ref(10, 2), {
         patrolTile: game.ref(10, 2),
       });
@@ -271,18 +281,26 @@ describe("item 7: hard caps even with infinite gold", () => {
     expect(alice.canBuild(UnitType.AircraftCarrier, game.ref(10, 2))).toBe(
       false,
     );
-    alice.units(UnitType.AircraftCarrier)[0].delete();
+    // Conquering the whole landmass raises the cap to the
+    // continental ceiling (16): building is allowed again.
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 8; x++) alice.conquer(game.ref(x, y));
+    }
     expect(alice.canBuild(UnitType.AircraftCarrier, game.ref(10, 2))).not.toBe(
       false,
     );
   });
 
-  test("generous airfield cap 30, upgrade still allowed at cap", () => {
+  test("airfield cap is the continental ceiling at full territory, upgrade still allowed at cap", () => {
     for (let y = 0; y < 16; y++) {
-      for (let x = 0; x < 7; x++) alice.conquer(game.ref(x, y));
+      for (let x = 0; x < 8; x++) alice.conquer(game.ref(x, y));
     }
+    const cap = game
+      .config()
+      .maxUnitsPerPlayer(UnitType.Airfield, alice, game.totalLandTiles());
+    expect(cap).toBe(24);
     let last: Unit | undefined;
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < cap; i++) {
       last = alice.buildUnit(UnitType.Airfield, game.ref(0, 0), {});
     }
     expect(alice.canBuild(UnitType.Airfield, game.ref(6, 15))).toBe(false);

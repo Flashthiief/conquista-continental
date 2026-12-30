@@ -131,13 +131,21 @@ describe("attack order: player path (destroyer/submarine)", () => {
       // Target flees at full ship speed (1 tile/tick); the 1.5x
       // ordered pursuit must still close and fire.
       let x = 610;
-      for (let i = 0; i < 300 && target.health() === target.maxHealth(); i++) {
+      // Until sunk: the destroyer's cannon chips it first, the
+      // torpedo hitkill finishes it (slice B).
+      for (let i = 0; i < 300 && target.isActive(); i++) {
         x += 1;
         target.move(game.ref(x, 350));
         executeTicks(game, 1);
       }
-      expect(target.health()).toBeLessThan(target.maxHealth());
-      expect(attacker.warshipState().orderedAttackBlock).toBeUndefined();
+      // Coast guard dies to the one torpedo (slice B hitkill);
+      // the order then stamps InvalidTarget on the dead hull.
+      expect(target.isActive()).toBe(false);
+      expect(
+        attacker.warshipState().orderedAttackBlock === undefined ||
+          attacker.warshipState().orderedAttackBlock ===
+            OrderedAttackBlock.InvalidTarget,
+      ).toBe(true);
       if (kind === "submarine") {
         // Firing revealed the sub for 10s (stealth rule kept).
         expect(attacker.warshipState().revealedUntilTick).toBeGreaterThan(
@@ -155,7 +163,10 @@ describe("attack order: player path (destroyer/submarine)", () => {
       game.addExecution(
         new SpecialAttackExecution(alice, attacker.id(), target.id()),
       );
-      executeTicks(game, 5);
+      // Torpedo flight at 50 tiles is ~15 ticks (slice B); the
+      // destroyer's cannon connects sooner, the sub's hitkill
+      // lands when the torpedo arrives.
+      executeTicks(game, 25);
       expect(target.health()).toBeLessThan(target.maxHealth());
     });
   }
@@ -179,8 +190,12 @@ describe("attack order: player path (destroyer/submarine)", () => {
     );
     // Warning window over: the standing order fires on its own.
     executeTicks(game, 80);
-    expect(target.health()).toBeLessThan(target.maxHealth());
-    expect(sub.warshipState().orderedAttackBlock).toBeUndefined();
+    expect(target.isActive()).toBe(false); // slice B hitkill
+    expect(
+      sub.warshipState().orderedAttackBlock === undefined ||
+        sub.warshipState().orderedAttackBlock ===
+          OrderedAttackBlock.InvalidTarget,
+    ).toBe(true);
   });
 
   test("birth shield: order held, bar says shield, no war declared", () => {

@@ -44,7 +44,6 @@ import { FalloutBloomPass } from "./passes/FalloutBloomPass";
 import { FalloutLightPass } from "./passes/FalloutLightPass";
 import { FogPass } from "./passes/FogPass";
 import { FxPass } from "./passes/fx-pass";
-import { VisionTracker } from "./passes/VisionState";
 import { LightmapPass } from "./passes/LightmapPass";
 import { MapLayerPass } from "./passes/MapLayerPass";
 import { MoveIndicatorPass } from "./passes/MoveIndicatorPass";
@@ -71,6 +70,7 @@ import { TerrainPass } from "./passes/TerrainPass";
 import { TerritoryPass } from "./passes/TerritoryPass";
 import { TrailPass } from "./passes/TrailPass";
 import { UnitPass } from "./passes/UnitPass";
+import { VisionTracker } from "./passes/VisionState";
 import { WorldTextPass } from "./passes/WorldTextPass";
 import type { RenderSettings } from "./RenderSettings";
 import { AffiliationPalette } from "./utils/Affiliation";
@@ -627,9 +627,19 @@ export class GPURenderer {
     // darkening pass, active only in strong-diplomacy games for a
     // real local player outside the spawn phase.
     this.fogConfigEnabled = config.fogOfWar();
-    this.visionTracker = new VisionTracker(mapW, mapH);
+    this.visionTracker = new VisionTracker(mapW, mapH, {
+      sonarRange: config.destroyerSonarRange(),
+      destroyerAaRange: config.destroyerAaRange(),
+      samRange: (level) => config.samRange(level),
+    });
     this.visionTracker.setEnabled(this.fogConfigEnabled);
-    this.fogPass = new FogPass(gl, mapW, mapH, this.res.tileTex, this.visionTracker);
+    this.fogPass = new FogPass(
+      gl,
+      mapW,
+      mapH,
+      this.res.tileTex,
+      this.visionTracker,
+    );
     this.unitPass.setVisionTracker(this.visionTracker);
     this.barPass.setVisionTracker(this.visionTracker);
     this.worldTextPass.setMapWidth(this.mapW);

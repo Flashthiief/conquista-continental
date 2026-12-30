@@ -4,9 +4,7 @@ import {
   UnitType,
 } from "@openfront/engine-api/game/GameTypes";
 import { ShellExecution } from "@openfront/engine/execution/ShellExecution";
-import {
-  DestroyerExecution,
-} from "@openfront/engine/execution/SpecialNavalExecution";
+import { DestroyerExecution } from "@openfront/engine/execution/SpecialNavalExecution";
 import { WarshipExecution } from "@openfront/engine/execution/WarshipExecution";
 import { Game, Player } from "@openfront/engine/game/Game";
 import { playerInfo, setup } from "./util/Setup";
@@ -89,7 +87,7 @@ describe("coast guard shell balance (30/12)", () => {
     expect(destroyer.health()).toBeGreaterThanOrEqual(250);
   });
 
-  test("3 coast guards still threaten a destroyer", () => {
+  test("3 coast guards no longer threaten a destroyer (slice B torpedo hitkill)", () => {
     const destroyer = alice.buildUnit(UnitType.Destroyer, game.ref(9, 7), {
       patrolTile: game.ref(9, 7),
     });
@@ -102,11 +100,18 @@ describe("coast guard shell balance (30/12)", () => {
       return w;
     });
     let ticks = 0;
-    while (destroyer.isActive() && ticks < 600) {
+    while (
+      destroyer.isActive() &&
+      warships.some((w) => w.isActive()) &&
+      ticks < 600
+    ) {
       executeTicks(game, 10);
       ticks += 10;
     }
-    expect(destroyer.isActive()).toBe(false);
-    expect(warships.some((w) => w.isActive())).toBe(true);
+    // Slice B supersedes the pack-30 balance: one torpedo sinks
+    // each coast guard, so three of them die to three torpedoes
+    // (~10s) before their reduced shells can sink the destroyer.
+    expect(destroyer.isActive()).toBe(true);
+    expect(warships.every((w) => !w.isActive())).toBe(true);
   });
 });

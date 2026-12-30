@@ -415,3 +415,96 @@ describe("destroyer torpedo flight (29/12 noite: some antes de conectar)", () =>
     expect(torpedo!.x2).toBeLessThan(185);
   });
 });
+
+describe("torpedo launch wake + fuel (slice B)", () => {
+  test("launch draws the wake at engine speed; impact is explosion only", () => {
+    const d = detector();
+    const warship = unit({
+      unitType: "Warship",
+      ownerID: 2,
+      pos: at(160, 100),
+    });
+    const sub = unit({
+      unitType: "Submarine",
+      ownerID: 1,
+      pos: at(120, 100),
+      targetUnitId: warship.id,
+      weaponReadyTick: 100,
+    });
+    d.observe(mapOf(sub, warship), 0, neverHidden);
+    // Launch: weaponReadyTick jumps by the torpedo reload, no
+    // health drop yet — the wake flies 40 tiles at 30ms/tile.
+    const launched = { ...sub, weaponReadyTick: 220 };
+    let events = d.observe(mapOf(launched, warship), 100, neverHidden);
+    const torpedo = events.find((e) => e.kind === CombatFxKind.Torpedo);
+    expect(torpedo).toBeDefined();
+    expect(torpedo!.x1).toBeCloseTo(120.5);
+    expect(torpedo!.x2).toBeCloseTo(160.5);
+    // Head arrival (duration * 1/1.18) = 40 tiles * 30ms = 1200ms.
+    expect(torpedo!.durationMs / 1.18).toBeCloseTo(1200, -1);
+    expect(kinds(events)).not.toContain(CombatFxKind.Explosion);
+
+    // Impact ~1.2s later: explosion on the hull, no second torpedo.
+    events = d.observe(
+      mapOf(launched, { ...warship, health: 200 }),
+      1300,
+      neverHidden,
+    );
+    expect(kinds(events)).toContain(CombatFxKind.Explosion);
+    expect(kinds(events)).not.toContain(CombatFxKind.Torpedo);
+  });
+
+  test("fleeing from the range limit: wake dies short, no explosion", () => {
+    const d = detector();
+    const warship = unit({
+      unitType: "Warship",
+      ownerID: 2,
+      pos: at(194, 100),
+    });
+    const destroyer = unit({
+      unitType: "Destroyer",
+      ownerID: 1,
+      pos: at(120, 100),
+      targetUnitId: warship.id,
+      weaponReadyTick: 100,
+    });
+    d.observe(mapOf(destroyer, warship), 0, neverHidden);
+    // Warship at 75 tiles fleeing +1 tile/tick as the torpedo
+    // launches (reload jump 50): intercept needs ~107 tiles of
+    // travel, fuel is 90 — the wake ends at 90 tiles, short of
+    // where the hull will be (75 + 27 = 102 tiles away).
+    const fleeing = { ...warship, pos: at(195, 100) };
+    const launched = { ...destroyer, weaponReadyTick: 150 };
+    const events = d.observe(mapOf(launched, fleeing), 100, neverHidden);
+    const torpedo = events.find((e) => e.kind === CombatFxKind.Torpedo);
+    expect(torpedo).toBeDefined();
+    expect(torpedo!.x2).toBeCloseTo(120.5 + 90, 0);
+    // Short of where the hull will be when the fuel dies
+    // (195.5 + 27 ticks of flight), so it never connects.
+    expect(torpedo!.x2).toBeLessThan(195.5 + 27);
+    // Full-fuel run: head arrival = 90 * 30ms = 2700ms.
+    expect(torpedo!.durationMs / 1.18).toBeCloseTo(2700, -1);
+    expect(kinds(events)).not.toContain(CombatFxKind.Explosion);
+  });
+
+  test("destroyer cannon reload jump does not draw a launch wake", () => {
+    const d = detector();
+    const warship = unit({
+      unitType: "Warship",
+      ownerID: 2,
+      pos: at(160, 100),
+    });
+    const destroyer = unit({
+      unitType: "Destroyer",
+      ownerID: 1,
+      pos: at(120, 100),
+      targetUnitId: warship.id,
+      weaponReadyTick: 100,
+    });
+    d.observe(mapOf(destroyer, warship), 0, neverHidden);
+    // Cannon: ready tick advances by its 10-tick reload only.
+    const fired = { ...destroyer, weaponReadyTick: 110 };
+    const events = d.observe(mapOf(fired, warship), 100, neverHidden);
+    expect(kinds(events)).not.toContain(CombatFxKind.Torpedo);
+  });
+});

@@ -53,7 +53,11 @@ async function setupChain(): Promise<void> {
   ];
   players.forEach((player, y) => {
     for (let x = 0; x < 10; x++) player.conquer(game.ref(x, y));
-    player.addTroops(100_000);
+    // Equal strength: bot allies pass the chain strength gate
+    // (slice C, item 5). setTroops, not addTroops: infiniteTroops
+    // spawns the human with 1M, which would make every ally a
+    // suicide joiner and correctly keep them out.
+    player.setTroops(100_000);
   });
 }
 

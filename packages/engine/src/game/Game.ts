@@ -587,9 +587,18 @@ export interface Player extends PlayerLike {
   removeAllAlliances(): void;
   createAllianceRequest(recipient: Player): AllianceRequest | null;
   betrayals(): number;
-  /** Public reputation 0-100 (100 = clean). Drops on betrayal. */
+  /**
+   * Public reputation 0-100 (100 = clean; living reputation):
+   * betrayal -25, treaty break -30, deliberate unprovoked war
+   * declaration -5; keeping treaties/alliances to expiry and
+   * agreed peace earn credit back.
+   */
   reputation(): number;
   addReputationPenalty(points: number): void;
+  /** Earn trust credit (restores penalties, then banks up to 10). */
+  addReputationCredit(points: number): void;
+  /** Banked trust credit, 0-10; nation AI prices it into trust. */
+  reputationCredit(): number;
   /**
    * Nation AI personality (strong diplomacy), deterministic from the
    * nation's name/id. Null for humans and tribes.

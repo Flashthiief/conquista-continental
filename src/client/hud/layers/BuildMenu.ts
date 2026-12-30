@@ -258,18 +258,22 @@ export class BuildMenu extends LitElement implements Controller {
       flex-direction: column;
       align-items: center;
       max-width: calc(97vw / var(--hud-zoom, 1));
-      overflow-x: auto;
+      overflow-x: hidden;
       overflow-y: hidden;
-      scrollbar-width: thin;
     }
     .build-description {
       display: none;
     }
     .build-row {
+      /* Wrap instead of one scrolling row (slice A): with 18 items
+         the drone/satellite buttons (11th/12th) sat off-screen on
+         laptop/mobile widths and read as missing from the bottom
+         bar. Wrapping keeps every buildable visible at once. */
       display: flex;
-      justify-content: flex-start;
-      flex-wrap: nowrap;
-      width: max-content;
+      justify-content: center;
+      flex-wrap: wrap;
+      width: auto;
+      max-width: 100%;
     }
     .build-button {
       position: relative;

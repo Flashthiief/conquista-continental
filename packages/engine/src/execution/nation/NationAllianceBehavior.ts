@@ -12,6 +12,7 @@ import {
 } from "@openfront/engine-lib/snapshot/SnapshotType";
 import { assertNever } from "@openfront/engine-lib/Util";
 import { z } from "zod";
+import { LOW_REPUTATION_THRESHOLD } from "../../game/DiplomacyRules";
 import { Game, Player } from "../../game/Game";
 import type {
   SnapshotReader,
@@ -140,6 +141,13 @@ export class NationAllianceBehavior {
     // accepted as a coalition partner. In between, the inherited
     // decision below decides as before.
     if (this.game.config().strongDiplomacy()) {
+      // Living reputation (slice C, item 6): a known aggressor /
+      // traitor (reputation < 50) is refused outright — no
+      // coalition need or friendly relation overrides it. They
+      // must rebuild trust (peace, kept treaties) first.
+      if (otherPlayer.reputation() < LOW_REPUTATION_THRESHOLD) {
+        return false;
+      }
       const interest = allianceInterestScore(
         this.game,
         this.player,

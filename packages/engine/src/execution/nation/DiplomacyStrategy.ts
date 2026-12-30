@@ -1,6 +1,11 @@
 import { PlayerType, UnitType } from "@openfront/engine-api/game/GameTypes";
 import type { NationPersonality } from "@openfront/engine-api/game/GameUpdates";
 import { personalityFor } from "@openfront/engine-lib/Personality";
+import {
+  chainJoiners,
+  chainStrength,
+  LOW_REPUTATION_THRESHOLD,
+} from "../../game/DiplomacyRules";
 import type { Game, Player } from "../../game/Game";
 
 export type { NationPersonality };
@@ -67,16 +72,40 @@ export function traitsOf(player: Player): PersonalityTraits {
 }
 
 /**
- * Trust score from public reputation, for allying / signing treaties /
- * accepting peace with `other`: a clean record is worth +1, a known
- * traitor (< 50) is a hard -3, a stained one (< 75) -1.
+ * Trust score from living reputation (slice C, item 6), for
+ * allying / signing treaties / accepting peace with `other`:
+ * a clean record (>= 90) is worth +2, a mostly clean one
+ * (>= 75) +1, a stained one (< 75) -1, a repeat aggressor
+ * (< 60) -2, and a known aggressor/traitor (< 50) a hard -4
+ * (alliance with them is refused outright in
+ * NationAllianceBehavior). Banked trust credit — treaties /
+ * alliances kept to expiry, agreed peace — adds +1 once it
+ * reaches 4, so a demonstrably diplomatic player is trusted
+ * more than a merely untested clean record.
  */
 export function reputationTrustScore(other: Player): number {
   const reputation = other.reputation();
-  if (reputation >= 80) return 1;
-  if (reputation < 50) return -3;
-  if (reputation < 75) return -1;
-  return 0;
+  let score: number;
+  if (reputation >= 90) score = 2;
+  else if (reputation >= 75) score = 1;
+  else if (reputation < LOW_REPUTATION_THRESHOLD) score = -4;
+  else if (reputation < 60) score = -2;
+  else score = -1;
+  if (other.reputationCredit() >= 4) score += 1;
+  return score;
+}
+
+/**
+ * How much heavier a neighbor's troops weigh as a threat when
+ * deciding how many troops to keep home (armed posture toward a
+ * known aggressor, item 6): reputation < 50 counts 1.5x,
+ * < 75 counts 1.25x, a clean record counts as-is.
+ */
+export function reputationThreatMultiplier(other: Player): number {
+  const reputation = other.reputation();
+  if (reputation < LOW_REPUTATION_THRESHOLD) return 1.5;
+  if (reputation < 75) return 1.25;
+  return 1;
 }
 
 /**
@@ -180,8 +209,11 @@ export function coalitionBias(game: Game, me: Player, other: Player): number {
  * War-target preference score (higher = more attractive to declare on /
  * prefer over other bordering enemies). Public state only:
  * - personality war trait;
- * - low reputation: the map punishes traitors first (+2 under 50,
- *   +1 under 75) — attacking them is also reputationally cheap;
+ * - living reputation: the map punishes aggressors first
+ *   (+4 under 35, +3 under 50, +2 under 65, +1 under 80) —
+ *   declaring on a known aggressor (< 50) is also free of the
+ *   deliberate-war reputation cost — while a clean diplomatic
+ *   record (>= 90) is a less attractive target (-1);
  * - betrayal memory against me (vengeful counts double);
  * - exposed for betrayal: +4 — they just broke an alliance/treaty,
  *   so for the exposure window anyone may attack them with no
@@ -195,8 +227,11 @@ export function coalitionBias(game: Game, me: Player, other: Player): number {
  * - a treaty partner is never a target here (-99): breaking a treaty
  *   is a deliberate, expensive act, not a targeting preference;
  * - an allied bloc is dangerous (2026-12-29): declaring on a nation
- *   pulls its bot allies into the war automatically, so each bot
- *   ally of the target costs -2 (cap -6) and each human ally -1
+ *   pulls its bot allies into the war automatically — but only
+ *   those strong enough to fight (slice C, item 5: the same
+ *   chainJoiners gate the engine applies, so a 1%-troops ally
+ *   that would stay out costs nothing) — so each bot ally that
+ *   would actually join costs -2 (cap -6) and each human ally -1
  *   (they decide for themselves, so the risk is only probable).
  *   Allies already at war with me, allied to me, or bound to me by
  *   treaty do not join and do not count.
@@ -205,8 +240,11 @@ export function warTargetScore(game: Game, me: Player, other: Player): number {
   if (game.treatyState(me, other) !== null) return -99;
   let score = traitsOf(me).war;
   const reputation = other.reputation();
-  if (reputation < 50) score += 2;
-  else if (reputation < 75) score += 1;
+  if (reputation < 35) score += 4;
+  else if (reputation < LOW_REPUTATION_THRESHOLD) score += 3;
+  else if (reputation < 65) score += 2;
+  else if (reputation < 80) score += 1;
+  else if (reputation >= 90) score -= 1;
   score += betrayalMemoryScore(game, me, other);
   if (game.isBetrayalExposed(other)) score += 4;
   const leader = coalitionLeader(game);
@@ -217,13 +255,31 @@ export function warTargetScore(game: Game, me: Player, other: Player): number {
     score += personalityOf(me) === "merchant" ? -2 : -1;
   }
   let blocCost = 0;
+  const strengthOf = (player: Player): number =>
+    chainStrength(
+      player.troops(),
+      game
+        .warsOf(player)
+        .filter(({ other: foe, war }) => war.active && foe !== me).length,
+    );
+  const botCandidates: { ally: Player; strength: number }[] = [];
   for (const ally of other.allies()) {
     if (ally === me || !ally.isAlive()) continue;
     if (ally.isAlliedWith(me) || ally.isOnSameTeam(me)) continue;
     if (game.warState(me, ally) !== null) continue;
     if (game.treatyState(me, ally) !== null) continue;
-    blocCost += ally.type() === PlayerType.Nation ? 2 : 1;
+    if (ally.type() === PlayerType.Nation) {
+      botCandidates.push({ ally, strength: strengthOf(ally) });
+    } else {
+      blocCost += 1;
+    }
   }
+  const joiners = chainJoiners(
+    strengthOf(me),
+    strengthOf(other),
+    botCandidates,
+  );
+  blocCost += 2 * joiners.size;
   score -= Math.min(6, blocCost);
   return score;
 }
@@ -303,10 +359,7 @@ export function betrayalExposureRisk(game: Game, me: Player): number {
  * betray when almost nobody can answer, vengeful nations accept
  * more when the target wronged them first.
  */
-export function betrayalExposureLimit(
-  me: Player,
-  wrongedMe: boolean,
-): number {
+export function betrayalExposureLimit(me: Player, wrongedMe: boolean): number {
   switch (personalityOf(me)) {
     case "expansionist":
       return 1.5;

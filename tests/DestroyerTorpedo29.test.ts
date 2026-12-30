@@ -134,14 +134,19 @@ describe("destroyer torpedo vs any ship (29/12g)", () => {
     expect(config.submarineTorpedoDamage()).toBe(800);
     expect(config.destroyerTorpedoDamage()).toBe(450);
     expect(config.destroyerTorpedoCooldown()).toBe(50);
-    const shots = (hp: number, dmg: number) => Math.ceil(hp / dmg);
-    // Submarine: warship 2, carrier 2, destroyer 1, submarine 1.
-    expect([1000, 900, 750, 500].map((hp) => shots(hp, 800))).toEqual([
-      2, 2, 1, 1,
-    ]);
-    // Destroyer: warship 3, carrier 2, destroyer 2, submarine 2.
-    expect([1000, 900, 750, 500].map((hp) => shots(hp, 450))).toEqual([
-      3, 2, 2, 2,
-    ]);
+    // Slice B damage table: warship/trade/transport hitkill,
+    // submarine capped at 450, carrier/destroyer base damage.
+    const shots = (base: number, type: UnitType, hp: number) =>
+      Math.ceil(hp / config.torpedoDamage(base, type, hp));
+    const hulls: [UnitType, number][] = [
+      [UnitType.Warship, 1000],
+      [UnitType.AircraftCarrier, 900],
+      [UnitType.Destroyer, 750],
+      [UnitType.Submarine, 500],
+    ];
+    // Submarine torpedo: warship 1, carrier 2, destroyer 1, submarine 2.
+    expect(hulls.map(([t, hp]) => shots(800, t, hp))).toEqual([1, 2, 1, 2]);
+    // Destroyer torpedo: warship 1, carrier 2, destroyer 2, submarine 2.
+    expect(hulls.map(([t, hp]) => shots(450, t, hp))).toEqual([1, 2, 2, 2]);
   });
 });
