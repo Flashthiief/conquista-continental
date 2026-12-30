@@ -4,6 +4,11 @@ const RELATION_SIZE = 1024;
 const RELATION_NEUTRAL = 0;
 const RELATION_FRIENDLY = 1;
 const RELATION_EMBARGO = 2;
+// Declared/active war (strong diplomacy): highest priority, the
+// border between the pair renders purple (guerra em cadeia: bot
+// allies declare back, the human ally decides — purple borders
+// show exactly who is at war with whom).
+const RELATION_WAR = 3;
 
 /** Reusable matrix buffer — one allocation, rewritten each frame. */
 const matrix = new Uint8Array(RELATION_SIZE * RELATION_SIZE);
@@ -14,9 +19,10 @@ export interface RelationMatrixResult {
 }
 
 /**
- * Build a relationship matrix from player alliance, embargo, and team data.
- * Indexed by `[ownerA * size + ownerB]` → 0=neutral, 1=friendly, 2=embargo.
- * Embargo overrides friendly (matching game priority).
+ * Build a relationship matrix from player alliance, embargo, team
+ * and war data. Indexed by `[ownerA * size + ownerB]` →
+ * 0=neutral, 1=friendly, 2=embargo, 3=war. War overrides embargo
+ * overrides friendly (matching game priority).
  *
  * @param teams  Optional smallID→team map. Same-team players are marked friendly.
  */
@@ -66,11 +72,25 @@ export function buildRelationMatrix(
       }
     }
 
+    if (ps.wars) {
+      for (const war of ps.wars) {
+        const otherID = war.other;
+        if (otherID > 0 && otherID < RELATION_SIZE) {
+          matrix[sid * RELATION_SIZE + otherID] = RELATION_WAR;
+          matrix[otherID * RELATION_SIZE + sid] = RELATION_WAR;
+        }
+      }
+    }
+
     if (ps.embargoes) {
       for (const eID of ps.embargoes) {
         if (eID > 0 && eID < RELATION_SIZE) {
-          matrix[sid * RELATION_SIZE + eID] = RELATION_EMBARGO;
-          matrix[eID * RELATION_SIZE + sid] = RELATION_EMBARGO;
+          if (matrix[sid * RELATION_SIZE + eID]! < RELATION_WAR) {
+            matrix[sid * RELATION_SIZE + eID] = RELATION_EMBARGO;
+          }
+          if (matrix[eID * RELATION_SIZE + sid]! < RELATION_WAR) {
+            matrix[eID * RELATION_SIZE + sid] = RELATION_EMBARGO;
+          }
         }
       }
     }

@@ -32,6 +32,7 @@ import type {
   TerrainRect,
   UnitState,
 } from "../types";
+import type { SelectionRangeCircle } from "./passes/RangeCirclePass";
 import type { SpawnCenter } from "./passes/SpawnOverlayPass";
 import type { AttackTroopLabel } from "./passes/WorldTextPass";
 import { type GpuInfo, GPURenderer } from "./Renderer";
@@ -471,6 +472,11 @@ export class MapRenderer {
   /** Set multiple selected units (multi-select). Pass [] to clear. */
   setSelectedUnits(unitIds: readonly number[]): void {
     this.renderer?.setSelectedUnits(unitIds);
+  }
+
+  /** Sonar/AA radius rings for a selected anchored destroyer. */
+  setSelectionRangeCircles(circles: readonly SelectionRangeCircle[]): void {
+    this.renderer?.setSelectionRangeCircles(circles);
   }
 
   /** Flash converging-chevron animation at a warship move target. */

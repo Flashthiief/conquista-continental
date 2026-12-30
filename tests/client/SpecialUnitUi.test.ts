@@ -4,10 +4,12 @@ import { UnitType } from "../../packages/engine-api/src/game/GameTypes";
 import {
   airfieldBuildBlock,
   attackOrderStatus,
+  defensiveLineUnderAttack,
   directSpecialTargetRadius,
   findSpecialTarget,
   isLandAircraft,
   isSpecialCommandUnit,
+  isTorpedoUnit,
   plantMineButtonState,
   resolveSpecialClick,
   specialTargetRadius,
@@ -159,9 +161,99 @@ describe("special unit command bar / sword logic", () => {
       join(root, "src/client/controllers/WarshipSelectionController.ts"),
       "utf8",
     );
-    expect(bar).toContain("padding:4px 8px");
+    // One compact line (pack 30/12, item 11): nowrap row, small
+    // buttons, sideways scroll instead of wrapping tall.
+    expect(bar).toContain("padding:3px 6px");
     expect(bar).toContain("white-space:nowrap");
-    expect(bar).toContain("max-width:96vw");
+    expect(bar).toContain("flex-wrap:nowrap");
+    expect(bar).toContain("max-width:98vw");
+    expect(bar).not.toContain("flex-direction:column");
+  });
+
+  it("torpedo shortcut T: sub/destroyer only, target fires, miss stays armed (pack 30/12 item 1)", () => {
+    expect(isTorpedoUnit(UnitType.Submarine)).toBe(true);
+    expect(isTorpedoUnit(UnitType.Destroyer)).toBe(true);
+    for (const t of [
+      UnitType.AircraftCarrier,
+      UnitType.Warship,
+      UnitType.Fighter,
+      UnitType.Bomber,
+    ]) {
+      expect(isTorpedoUnit(t)).toBe(false);
+    }
+    expect(
+      resolveSpecialClick("torpedo", { hasEnemyTarget: true, isWater: true }),
+    ).toBe("attack");
+    expect(
+      resolveSpecialClick("torpedo", { hasEnemyTarget: false, isWater: true }),
+    ).toBe("keep-mode");
+    expect(
+      resolveSpecialClick("torpedo", {
+        hasEnemyTarget: false,
+        isWater: false,
+      }),
+    ).toBe("keep-mode");
+    // Bar/tooltip/hint labels PT-BR + EN, shortcut on the button.
+    for (const name of ["pt-BR.json", "en.json"]) {
+      const commands = lang(name).special_commands;
+      for (const key of [
+        "torpedo",
+        "torpedo_hint",
+        "choose_torpedo",
+        "torpedo_no_target",
+      ]) {
+        expect(commands[key], `${name} ${key}`).toBeTruthy();
+      }
+      expect(commands.torpedo).toContain("(T)");
+      expect(commands.torpedo_hint).toContain("{range}");
+      expect(commands.choose_torpedo).toContain("{range}");
+    }
+    // KeyT wiring + attack-ratio yield while a torpedo unit is selected.
+    const bar = readFileSync(
+      join(root, "src/client/controllers/WarshipSelectionController.ts"),
+      "utf8",
+    );
+    expect(bar).toContain('e.code === "KeyT"');
+    expect(bar).toContain("torpedoShortcutActive");
+    const input = readFileSync(
+      join(root, "src/client/InputHandler.ts"),
+      "utf8",
+    );
+    expect(input).toContain("torpedoShortcutActive");
+  });
+
+  it("defensive line alert + anchored radii (pack 30/12 item 11)", () => {
+    const base = {
+      state: "patrolling",
+      lastCombatTick: 900,
+      veterancy: 0,
+      veterancyProgress: 0,
+    } as const;
+    // Anchored + hit 5s ago: alert. Anchored + old hit: quiet.
+    expect(
+      defensiveLineUnderAttack({ ...base, defensiveLineAnchor: 42 }, 950),
+    ).toBe(true);
+    expect(
+      defensiveLineUnderAttack({ ...base, defensiveLineAnchor: 42 }, 1_500),
+    ).toBe(false);
+    // Free-sailing under fire never alerts; no state never alerts.
+    expect(defensiveLineUnderAttack(base, 950)).toBe(false);
+    expect(defensiveLineUnderAttack(undefined, 950)).toBe(false);
+    for (const name of ["pt-BR.json", "en.json"]) {
+      const commands = lang(name).special_commands;
+      expect(commands.defensive_line_under_attack).toContain("{count}");
+      expect(commands.anchored_radii).toContain("{sonar}");
+      expect(commands.anchored_radii).toContain("{aa}");
+    }
+    const bar = readFileSync(
+      join(root, "src/client/controllers/WarshipSelectionController.ts"),
+      "utf8",
+    );
+    expect(bar).toContain("defensive-line-alert");
+    expect(bar).toContain("setSelectionRangeCircles");
+    expect(bar).toContain("destroyerSonarRange()");
+    expect(bar).toContain("destroyerAaRange()");
+    expect(bar).toContain("renderPackVersionBadge");
   });
 });
 
@@ -281,16 +373,68 @@ describe("naval mine visual scale", () => {
     );
     const mine = Number(pass.match(/NAVAL_MINE_QUAD_SCALE = ([\d.]+)/)?.[1]);
     const special = Number(pass.match(/SPECIAL_QUAD_SCALE = ([\d.]+)/)?.[1]);
-    expect(special).toBe(2.4);
+    expect(special).toBe(1.5);
     expect(mine).toBeGreaterThan(0.5); // still visible, ring included
     expect(mine).toBeLessThan(1.0); // smaller than a warship
-    expect(mine / special).toBeLessThan(0.5); // less than half a destroyer
+    expect(mine / special).toBeLessThan(0.55); // about half a destroyer
     const vert = readFileSync(
       join(root, "src/client/render/gl/shaders/unit/unit.vert.glsl"),
       "utf8",
     );
     expect(vert).toContain("NAVAL_MINE_COL");
     expect(vert).toContain("NAVAL_MINE_QUAD_SCALE_X100");
+  });
+
+  it("pack 30/12 item 6: smaller navals, planes ~warship, bomber a bit over fighter, carrier not city-sized", () => {
+    const pass = readFileSync(
+      join(root, "src/client/render/gl/passes/UnitPass.ts"),
+      "utf8",
+    );
+    const scale = (name: string) =>
+      Number(pass.match(new RegExp(`${name} = ([\\d.]+)`))?.[1]);
+    const special = scale("SPECIAL_QUAD_SCALE"); // sub/destroyer
+    const carrier = scale("CARRIER_QUAD_SCALE");
+    const fighter = scale("FIGHTER_QUAD_SCALE");
+    const bomber = scale("PLANE_QUAD_SCALE");
+    const carrierPlane = scale("CARRIER_PLANE_QUAD_SCALE");
+    expect([special, carrier, fighter, bomber, carrierPlane]).toEqual([
+      1.5, 1.7, 1.0, 1.15, 1.6,
+    ]);
+    // Effective sprite length in unitSize units (bbox height / 37px
+    // cell × quad scale; bboxes measured in special-unit-atlas.png).
+    const len = (bboxH: number, quad: number) => (bboxH / 37) * quad;
+    const warship = 11 / 13; // 11px sprite, quad 1.0
+    const subLen = len(30, special);
+    const destroyerLen = len(29, special);
+    const carrierLen = len(31, carrier);
+    const fighterLen = len(29, fighter);
+    const bomberLen = len(31, bomber);
+    const carrierPlaneLen = len(14, carrierPlane);
+    // Navals smaller than the old 2.4 but still clearly over a warship.
+    expect(subLen).toBeLessThan(len(30, 2.4) * 0.7);
+    expect(destroyerLen).toBeGreaterThan(warship * 1.3);
+    // Carrier: biggest ship, hull under a city icon on screen
+    // (zoom 1.5: city 30px, carrier hull 13×carrierLen×1.5 ≈ 28px;
+    // at the old 2.4 it was ≈32px, city-sized), planes smaller.
+    expect(carrierLen).toBeGreaterThan(subLen);
+    expect(13 * carrierLen * 1.5).toBeLessThan(30);
+    for (const plane of [fighterLen, bomberLen, carrierPlaneLen]) {
+      expect(plane).toBeLessThan(carrierLen);
+    }
+    // Planes about coast-guard (warship) size; bomber only a little
+    // bigger than the fighter; carrier plane smallest, still visible.
+    expect(fighterLen).toBeGreaterThan(warship * 0.9);
+    expect(fighterLen).toBeLessThan(warship * 1.2);
+    expect(bomberLen / fighterLen).toBeGreaterThan(1.1);
+    expect(bomberLen / fighterLen).toBeLessThan(1.35);
+    expect(carrierPlaneLen).toBeLessThan(fighterLen);
+    expect(carrierPlaneLen).toBeGreaterThan(0.5);
+    const vert = readFileSync(
+      join(root, "src/client/render/gl/shaders/unit/unit.vert.glsl"),
+      "utf8",
+    );
+    expect(vert).toContain("CARRIER_COL");
+    expect(vert).toContain("CARRIER_QUAD_SCALE_X100");
   });
 });
 
@@ -619,6 +763,7 @@ describe("land air force (aeródromo/caça/bombardeiro, 2026-12-29)", () => {
       UnitType.Airfield,
       UnitType.Fighter,
       UnitType.Bomber,
+      UnitType.Drone,
     ]);
     const byId = new Map(COLUMN_DEFS.map((c) => [c.id, c]));
     const player = {

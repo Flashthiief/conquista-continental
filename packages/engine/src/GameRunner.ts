@@ -54,6 +54,10 @@ import {
   FighterExecution,
 } from "./execution/AirForceExecution";
 import {
+  DroneExecution,
+  SatelliteExecution,
+} from "./execution/ReconExecution";
+import {
   AircraftCarrierExecution,
   DestroyerExecution,
   NavalMineExecution,
@@ -509,6 +513,12 @@ export class GameRunner {
     }
     for (const bomber of this.game.units(UnitType.Bomber)) {
       this.game.addExecution(new BomberExecution(bomber));
+    }
+    for (const drone of this.game.units(UnitType.Drone)) {
+      this.game.addExecution(new DroneExecution(drone));
+    }
+    for (const satellite of this.game.units(UnitType.Satellite)) {
+      this.game.addExecution(new SatelliteExecution(satellite));
     }
     this.game.endSpawnPhase();
   }

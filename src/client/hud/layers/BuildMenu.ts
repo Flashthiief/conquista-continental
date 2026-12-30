@@ -37,6 +37,8 @@ const aircraftCarrierIcon = assetUrl("images/AircraftCarrierIconWhite.svg");
 const airfieldIcon = assetUrl("images/AirfieldIconWhite.svg");
 const fighterIcon = assetUrl("images/FighterIconWhite.svg");
 const bomberIcon = assetUrl("images/BomberIconWhite.svg");
+const droneIcon = assetUrl("images/DroneIconWhite.svg");
+const satelliteIcon = assetUrl("images/SatelliteIconWhite.svg");
 const cityIcon = assetUrl("images/CityIconWhite.svg");
 const factoryIcon = assetUrl("images/FactoryIconWhite.svg");
 const goldCoinIcon = assetUrl("images/GoldCoinIcon.svg");
@@ -126,6 +128,20 @@ const buildTable: BuildItemDisplay[][] = [
       icon: bomberIcon,
       description: "build_menu.desc.bomber",
       key: "unit_type.bomber",
+      countable: true,
+    },
+    {
+      unitType: UnitType.Drone,
+      icon: droneIcon,
+      description: "build_menu.desc.drone",
+      key: "unit_type.drone",
+      countable: true,
+    },
+    {
+      unitType: UnitType.Satellite,
+      icon: satelliteIcon,
+      description: "build_menu.desc.satellite",
+      key: "unit_type.satellite",
       countable: true,
     },
     {
@@ -506,7 +522,8 @@ export class BuildMenu extends LitElement implements Controller {
     if (enabled) return "";
     if (
       item.unitType === UnitType.Fighter ||
-      item.unitType === UnitType.Bomber
+      item.unitType === UnitType.Bomber ||
+      item.unitType === UnitType.Drone
     ) {
       const block = airfieldBuildBlock(ownAirfieldSlots(this.game?.myPlayer()));
       if (block === "no_airfield") {
@@ -519,6 +536,9 @@ export class BuildMenu extends LitElement implements Controller {
     const gold = this.game?.myPlayer()?.gold?.() ?? 0n;
     if (gold < buildableUnit.cost) {
       return translateText("build_menu.not_enough_money");
+    }
+    if (item.unitType === UnitType.Satellite) {
+      return translateText("build_menu.satellite_needs_silo");
     }
     if (
       item.unitType === UnitType.Submarine ||

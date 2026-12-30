@@ -30,6 +30,9 @@ export const UT_NAVAL_MINE = "Naval Mine" as const;
 // Land air force (2026-12-29)
 export const UT_FIGHTER = "Fighter" as const;
 export const UT_BOMBER = "Bomber" as const;
+// Recon (fatia FOG/DRONE/SATÉLITE)
+export const UT_DRONE = "Drone" as const;
+export const UT_SATELLITE = "Satellite" as const;
 
 // Structures
 export const UT_CITY = "City" as const;
@@ -125,4 +128,9 @@ export const ALL_UNIT_TYPES = [
   UT_AIRFIELD,
   UT_FIGHTER,
   UT_BOMBER,
+  // Recon — same invisibility rule: listed so the header carries
+  // them; UnitPass aliases their atlas cells (drone = carrier
+  // plane cell, satellite = MIRV cell) instead of growing the atlas.
+  UT_DRONE,
+  UT_SATELLITE,
 ] as const;

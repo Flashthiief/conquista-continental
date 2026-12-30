@@ -18,6 +18,7 @@ import { createTexture2D } from "./GlUtils";
 const RELATION_NEUTRAL = 0;
 const RELATION_FRIENDLY = 1;
 const RELATION_EMBARGO = 2;
+const RELATION_WAR = 3;
 
 const TEX_W = getPaletteSize(); // 4096 — covers full 12-bit smallID range
 const TEX_H = 2;
@@ -132,6 +133,12 @@ export class AffiliationPalette {
         d[bOff] = ALLY_R;
         d[bOff + 1] = ALLY_G;
         d[bOff + 2] = ALLY_B;
+        d[bOff + 3] = 255;
+      } else if (relation === RELATION_WAR) {
+        // War: purple border (matches BorderStampPass).
+        d[bOff] = 158;
+        d[bOff + 1] = 64;
+        d[bOff + 2] = 242;
         d[bOff + 3] = 255;
       } else if (relation === RELATION_EMBARGO) {
         d[bOff] = ENEMY_R;

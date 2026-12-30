@@ -60,7 +60,7 @@ void main() {
   vec4 borderData = texelFetch(uBorderTex, tc, 0);
   float borderType = borderData.r;      // 0=interior, ~0.5=normal, ~1.0=highlight
   bool defense = texelFetch(uDefenseCoverageTex, tc, 0).r > 0.5; // same-owner defense post nearby
-  float relation = borderData.a;        // 0.0=neutral, ~0.5=friendly, ~1.0=embargo
+  float relation = borderData.a;        // 0=neutral, 1/3=friendly, 2/3=embargo, 1=war
 
   bool isBorder = borderType > 0.25;
   bool isHighlightBorder = borderType > 0.75 || (uHighlightOwner != 0u && owner == uHighlightOwner);
@@ -78,9 +78,13 @@ void main() {
         bc = mix(bc, vec3(1.0), uHighlightBrighten);
       }
       // Relationship tint (applied BEFORE defense checkerboard, matching game)
-      if (relation > 0.75) {
+      if (relation > 0.83) {
+        // War (declared or active, incl. chain declarations):
+        // purple border, strong enough to read at a glance.
+        bc = mix(bc, vec3(0.62, 0.25, 0.95), 0.85);
+      } else if (relation > 0.5) {
         bc = mix(bc, uEmbargoTint, uEmbargoTintRatio);
-      } else if (relation > 0.25) {
+      } else if (relation > 0.16) {
         bc = mix(bc, uFriendlyTint, uFriendlyTintRatio);
       }
       // Defense bonus: checkerboard darken (applied AFTER tint, matching game)

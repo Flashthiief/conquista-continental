@@ -127,6 +127,26 @@ export type WarshipState = {
   // Fighter only: last ship that shot it (revide rule) + tick.
   lastAttackerUnitId?: number;
   lastAttackerTick?: number;
+  // --- Ship repair (pack 30/12, itens 3/4) ---
+  // Port this ship is sailing to / docked at for repair (own port
+  // free, ally port paid per HP to its owner). Undefined = not in
+  // the repair cycle. state "retreating" = sailing there (or
+  // waiting off a full/blocked port), "docked" = stopped at the
+  // port, healing slowly only out of combat with no pursuer.
+  repairPortId?: number;
+  // Formation station to return to after a full repair: the patrol
+  // tile the ship left, and its defensive-line anchor if it had
+  // one (a ship under 30% HP leaves the line, repairs, returns).
+  repairReturnTile?: TileRef;
+  repairReturnAnchor?: TileRef;
+  // --- Bomber front suppression (pack 30/12, item 10) ---
+  // Ordered front-strike tile (land advance to suppress) and the
+  // suppression zone this bomber's last front strike created:
+  // land attacks advancing through it are slowed/suppressed until
+  // suppressionUntilTick; zones from several bombers stack.
+  orderedStrikeTile?: TileRef;
+  suppressionTile?: TileRef;
+  suppressionUntilTick?: number;
 };
 
 /** orderedAttackBlock codes (WarshipState, rodada 29/12n). */
@@ -405,6 +425,12 @@ export enum UnitType {
   Airfield = "Airfield",
   Fighter = "Fighter",
   Bomber = "Bomber",
+  // Recon (fatia FOG/DRONE/SATÉLITE): camouflaged surveillance
+  // drone (airfield-built, live vision, SAM/AA counters) and the
+  // unkillable satellite (silo-launched, slow sweep, delayed
+  // picture). Rules/radii in engine-lib Recon.ts.
+  Drone = "Drone",
+  Satellite = "Satellite",
 }
 
 export enum TrainType {
@@ -433,6 +459,10 @@ export const BuildableAttacks = unitTypeGroup([
   // Land aircraft are built at an airfield with a free slot.
   UnitType.Fighter,
   UnitType.Bomber,
+  // Recon: drone built at an airfield (slot + air level), satellite
+  // launched from a missile silo (level = silo level).
+  UnitType.Drone,
+  UnitType.Satellite,
 ] as const);
 
 /** Aircraft that fly sorties from a base (carrier or airfield). */
@@ -440,6 +470,10 @@ export const Aircraft = unitTypeGroup([
   UnitType.CarrierPlane,
   UnitType.Fighter,
   UnitType.Bomber,
+  // A drone is a plane for counters: enemy fighters intercept it
+  // and ship AA engages it. The satellite is deliberately NOT an
+  // aircraft — nobody shoots it down.
+  UnitType.Drone,
 ] as const);
 
 /** Docked aircraft (Matheus 2026-12-29): parked at its base, it
@@ -456,6 +490,8 @@ export function isDockedAircraft(
 export const AirLevelAircraft = unitTypeGroup([
   UnitType.Fighter,
   UnitType.Bomber,
+  // Drone: based at an airfield, takes a slot, level = airfield's.
+  UnitType.Drone,
 ] as const);
 
 /** Ships whose level is their home port's level (see NavalLevel). */
@@ -486,6 +522,9 @@ export const CommandableUnits = unitTypeGroup([
   UnitType.AircraftCarrier,
   UnitType.Fighter,
   UnitType.Bomber,
+  // Drone: selectable, move order re-tasks its patrol centre. The
+  // satellite is not commandable once launched (orbit is fixed).
+  UnitType.Drone,
 ] as const);
 
 /** Hidden from enemies without a friendly destroyer's sonar nearby. */

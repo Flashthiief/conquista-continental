@@ -465,7 +465,8 @@ export class SAMLauncherExecution implements Execution {
       !this.sam.isInCooldown() &&
       this.mg.unitCount(UnitType.CarrierPlane) +
         this.mg.unitCount(UnitType.Fighter) +
-        this.mg.unitCount(UnitType.Bomber) >
+        this.mg.unitCount(UnitType.Bomber) +
+        this.mg.unitCount(UnitType.Drone) >
       0
     ) {
       const plane = this.findPlaneTarget(ticks);
@@ -498,6 +499,10 @@ export class SAMLauncherExecution implements Execution {
       UnitType.CarrierPlane,
       UnitType.Fighter,
       UnitType.Bomber,
+      // Recon drone: camouflaged, but inside the SAM radius it is
+      // detected and engaged like any aircraft (peace or war).
+      // The satellite is never a SAM target.
+      UnitType.Drone,
     ])) {
       if (
         !unit.isActive() ||
@@ -563,7 +568,7 @@ export class SAMLauncherExecution implements Execution {
           MessageType.SAM_HIT,
           missile.owner().id(),
           undefined,
-          { unit: `unit_type.${target.type() === UnitType.Fighter ? "fighter" : target.type() === UnitType.Bomber ? "bomber" : "carrier_plane"}` },
+          { unit: `unit_type.${target.type() === UnitType.Fighter ? "fighter" : target.type() === UnitType.Bomber ? "bomber" : target.type() === UnitType.Drone ? "drone" : "carrier_plane"}` },
         );
         // Hitkill: samPlaneDamage exceeds every aircraft HP.
         target.modifyHealth(

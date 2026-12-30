@@ -9,7 +9,6 @@ import {
   zRef,
   zTile,
 } from "@openfront/engine-lib/snapshot/SnapshotType";
-import { findMinimumBy } from "@openfront/engine-lib/Util";
 import { z } from "zod";
 import {
   Execution,
@@ -35,6 +34,18 @@ import type {
 } from "../snapshot/SnapshotContext";
 import { fartherEndpoint, patrolEndpoints } from "./SeaNavigation";
 import { ShellExecution } from "./ShellExecution";
+import {
+  chooseRepairPort,
+  currentRepairPort,
+  endRepair,
+  healDockedTick,
+  isRepairing,
+  needsRepair,
+  repairPortBlock,
+  repairPortFull,
+  repairQuiet,
+  startRepair,
+} from "./ShipRepair";
 
 export class WarshipExecution implements Execution {
   private random: PseudoRandom;
@@ -93,43 +104,17 @@ export class WarshipExecution implements Execution {
       this.warship.touch();
     }
     this.lastEmittedCombat = isInCombat;
-    const healthBeforeHealing = this.warship.health();
 
-    this.healWarship();
     this.handleManualPatrolOverride();
 
-    // A doomed side cannot repair its navy (see healWarship), so retreating to
-    // a port only pulls a warship out of the fight to idle there forever. Undock
-    // or abort any retreat and keep patrolling until the side recovers.
-    if (
-      this.warship.owner().inDoomsdayClock() &&
-      this.warship.warshipState().state !== "patrolling"
-    ) {
-      this.cancelRepairRetreat();
-    }
-
-    if (this.warship.warshipState().state === "docked") {
-      if (this.currentRetreatPort() === undefined) {
-        this.cancelRepairRetreat();
-      }
-      if (this.isFullyHealed()) {
-        this.cancelRepairRetreat();
-      }
-      if (this.warship.warshipState().state === "docked") {
-        return;
-      }
-    }
-
-    if (this.handleRepairRetreat()) {
+    // Repair cycle (pack 30/12, itens 3/4): under 30% HP the coast
+    // guard leaves formation, repairs stopped at an own (free) or
+    // ally (paid per HP) port out of combat, then returns. No
+    // more passive healing while patrolling near a port: repair
+    // is stopped, slow, and pauses in combat. A doomed side
+    // cannot repair, so it stays on patrol. Manual order wins.
+    if (this.handleRepair()) {
       return;
-    }
-
-    // Priority 1: Check if need to heal before doing anything else
-    if (this.shouldStartRepairRetreat(healthBeforeHealing)) {
-      this.startRepairRetreat();
-      if (this.handleRepairRetreat()) {
-        return;
-      }
     }
 
     this.warship.setTargetUnit(this.findTargetUnit());
@@ -168,100 +153,129 @@ export class WarshipExecution implements Execution {
     this.patrol();
   }
 
-  private healWarship(): void {
-    const owner = this.warship.owner();
-    // A doomed side (below the Doomsday Clock bar) cannot repair its navy, so the
-    // decay in DoomsdayClockExecution actually sinks warships instead of being
-    // out-healed at a port. Inert when the mode is off: the mark is never set.
-    if (owner.inDoomsdayClock()) return;
-    const passiveHealing = this.mg.config().warshipPassiveHealing();
-    const passiveHealingRange = this.mg.config().warshipPassiveHealingRange();
-    const passiveHealingRangeSquared =
-      passiveHealingRange * passiveHealingRange;
-    const warshipTile = this.warship.tile();
-
-    let isNearPort = false;
-    for (const port of owner.units(UnitType.Port)) {
-      const distSquared = this.mg.euclideanDistSquared(
-        warshipTile,
-        port.tile(),
-      );
-      if (distSquared <= passiveHealingRangeSquared) {
-        isNearPort = true;
-        break;
+  /**
+   * Repair cycle. True when it consumed the tick. Fires back at
+   * an aggro target while sailing to the port; docked healing
+   * pauses in combat / with a pursuer / under blockade.
+   */
+  private handleRepair(): boolean {
+    const state = this.warship.warshipState();
+    if (state.orderedMoveTile !== undefined) {
+      // Manual order wins over repair.
+      if (isRepairing(this.warship)) endRepair(this.warship, false);
+      return false;
+    }
+    if (this.warship.owner().inDoomsdayClock()) {
+      if (isRepairing(this.warship)) endRepair(this.warship, true);
+      return false;
+    }
+    if (!isRepairing(this.warship)) {
+      const manualSuppression = 50;
+      if (
+        this.mg.ticks() - this.lastManualMoveTickRetreatDisabled <
+        manualSuppression
+      ) {
+        return false;
+      }
+      if (
+        !needsRepair(
+          this.mg,
+          this.warship,
+          this.mg.config().warshipRetreatHealthPercent(),
+        )
+      ) {
+        return false;
+      }
+      const port = chooseRepairPort(this.mg, this.warship);
+      if (port === undefined) return false;
+      startRepair(this.mg, this.warship, port);
+      this.activeHealingRemainder = 0;
+    }
+    if (this.warship.health() >= this.warship.maxHealth()) {
+      endRepair(this.warship, true);
+      return false;
+    }
+    let port = currentRepairPort(this.mg, this.warship);
+    const block =
+      port === undefined ? null : repairPortBlock(this.mg, this.warship, port);
+    if (port === undefined || (block !== null && block !== "blockade")) {
+      const alternative = chooseRepairPort(this.mg, this.warship);
+      if (alternative === undefined) {
+        if (port === undefined) {
+          endRepair(this.warship, true);
+          return false;
+        }
+      } else if (alternative !== port) {
+        port = alternative;
+        this.warship.updateWarshipState({
+          repairPortId: port.id(),
+          retreatPort: port.tile(),
+          state: "retreating",
+        });
       }
     }
+    if (port === undefined) return false;
 
-    if (isNearPort) {
-      this.warship.modifyHealth(passiveHealing);
-    }
-
-    if (this.warship.warshipState().state === "docked") {
-      this.applyActiveDockedHealing();
-    }
-  }
-
-  private isFullyHealed(): boolean {
-    if (!this.warship.hasHealth()) {
+    // Fire back while retreating/waiting, never while docked
+    // repairing (stopped, out of combat by rule).
+    const dockingRange = this.mg.config().warshipDockingRange();
+    const distSq = this.mg.euclideanDistSquared(
+      this.warship.tile(),
+      port.tile(),
+    );
+    const dockedHere =
+      distSq <= dockingRange * dockingRange &&
+      !repairPortFull(this.mg, port, this.warship);
+    if (!dockedHere) {
+      const aggro = this.findRetreatAggroTarget();
+      if (aggro !== undefined) {
+        this.warship.setTargetUnit(aggro);
+        this.shootTarget();
+      } else {
+        this.warship.setTargetUnit(undefined);
+      }
+      this.warship.updateWarshipState({ state: "retreating" });
+      if (distSq <= dockingRange * dockingRange) {
+        // Port full: wait stopped off it.
+        this.warship.setTargetTile(undefined);
+        return true;
+      }
+      this.warship.setTargetTile(port.tile());
+      const result = this.pathfinder.next(this.warship.tile(), port.tile());
+      if (
+        result.status === PathStatus.COMPLETE ||
+        result.status === PathStatus.NEXT
+      ) {
+        this.warship.move(result.node);
+        if (result.node === port.tile()) {
+          this.warship.setTargetTile(undefined);
+        }
+      } else {
+        // Unreachable now (coast redrawn): pick another port or
+        // give up the cycle instead of freezing.
+        const alternative = chooseRepairPort(this.mg, this.warship);
+        if (alternative === undefined || alternative === port) {
+          endRepair(this.warship, true);
+          return false;
+        }
+        this.warship.updateWarshipState({
+          repairPortId: alternative.id(),
+          retreatPort: alternative.tile(),
+        });
+      }
       return true;
     }
-    return this.warship.health() >= this.warship.maxHealth();
-  }
 
-  private shouldStartRepairRetreat(
-    healthBeforeHealing = this.warship.health(),
-  ): boolean {
-    if (this.warship.warshipState().state !== "patrolling") {
-      return false;
+    this.warship.updateWarshipState({ state: "docked" });
+    this.warship.setTargetTile(undefined);
+    this.warship.setTargetUnit(undefined);
+    if (block === null && repairQuiet(this.mg, this.warship)) {
+      healDockedTick(this.mg, this.warship, port);
+      if (this.warship.health() >= this.warship.maxHealth()) {
+        endRepair(this.warship, true);
+      }
     }
-    // A doomed side cannot repair (see healWarship), so there is nothing to
-    // retreat for; stay on patrol instead of idling at a port.
-    if (this.warship.owner().inDoomsdayClock()) {
-      return false;
-    }
-    const manualMoveRetreatDisabledDuration = 50;
-    if (
-      this.mg.ticks() - this.lastManualMoveTickRetreatDisabled <
-      manualMoveRetreatDisabledDuration
-    ) {
-      return false;
-    }
-    // Percentage of (veterancy-adjusted) max health, so a tougher veteran ship
-    // retreats at the same relative health as a fresh one. Integer math.
-    const retreatThreshold = Math.floor(
-      (this.warship.maxHealth() *
-        this.mg.config().warshipRetreatHealthPercent()) /
-        100,
-    );
-    if (healthBeforeHealing >= retreatThreshold) {
-      return false;
-    }
-    const ports = this.warship.owner().units(UnitType.Port);
-    return ports.length > 0;
-  }
-
-  private findNearestPort(): TileRef | undefined {
-    const ports = this.warship.owner().units(UnitType.Port);
-    if (ports.length === 0) {
-      return undefined;
-    }
-
-    const warshipTile = this.warship.tile();
-    const warshipComponent = this.mg.getWaterComponent(warshipTile);
-    if (warshipComponent === null) {
-      return undefined;
-    }
-
-    const nearest = findMinimumBy(
-      ports,
-      (port) => this.mg.euclideanDistSquared(warshipTile, port.tile()),
-      (port) => {
-        const portComponent = this.mg.getWaterComponent(port.tile());
-        return portComponent !== null && portComponent === warshipComponent;
-      },
-    );
-
-    return nearest?.tile();
+    return true;
   }
 
   private findRetreatAggroTarget(): Unit | undefined {
@@ -332,8 +346,7 @@ export class WarshipExecution implements Execution {
         unit.owner() === owner ||
         !owner.canAttackPlayer(unit.owner(), true) ||
         this.alreadySentShell.has(unit) ||
-        ((unit.type() === UnitType.Warship ||
-          Aircraft.has(unit.type())) &&
+        ((unit.type() === UnitType.Warship || Aircraft.has(unit.type())) &&
           unit.warshipState().state === "docked") ||
         // Submarines are never warship targets (rodada 29/12), even
         // if a caller passes the type in.
@@ -398,30 +411,6 @@ export class WarshipExecution implements Execution {
     return bestUnit;
   }
 
-  private startRepairRetreat(): void {
-    const portTile = this.findNearestPort();
-    if (portTile === undefined) {
-      return;
-    }
-    this.warship.updateWarshipState({
-      retreatPort: portTile,
-      state: "retreating",
-    });
-    this.activeHealingRemainder = 0;
-    this.warship.setTargetUnit(undefined);
-  }
-
-  private cancelRepairRetreat(clearTargetTile = true): void {
-    this.activeHealingRemainder = 0;
-    this.warship.updateWarshipState({
-      state: "patrolling",
-      retreatPort: undefined,
-    });
-    if (clearTargetTile) {
-      this.warship.setTargetTile(undefined);
-    }
-  }
-
   private handleManualPatrolOverride(): void {
     const patrolTile = this.warship.warshipState().patrolTile;
     if (
@@ -429,268 +418,17 @@ export class WarshipExecution implements Execution {
       patrolTile !== this.lastObservedPatrolTile
     ) {
       this.lastManualMoveTickRetreatDisabled = this.mg.ticks();
-      if (this.warship.warshipState().state !== "patrolling") {
-        this.cancelRepairRetreat(false);
+      // A patrol change while repairing is a manual order (or a
+      // bot retask, which the bot layer now avoids for repairing
+      // ships): it wins over the repair cycle. Our own repair
+      // start/end also moves patrolTile (station restore), but
+      // that happens inside handleRepair after this check, and
+      // lastObservedPatrolTile is refreshed below every tick.
+      if (isRepairing(this.warship)) {
+        endRepair(this.warship, false);
       }
     }
     this.lastObservedPatrolTile = patrolTile;
-  }
-
-  private handleRepairRetreat(): boolean {
-    if (this.warship.warshipState().state === "patrolling") {
-      return false;
-    }
-
-    const retreatAggroTarget = this.findRetreatAggroTarget();
-    if (retreatAggroTarget) {
-      this.warship.setTargetUnit(retreatAggroTarget);
-      this.shootTarget();
-      // Fall through — continue retreating toward port even while firing back.
-    }
-
-    if (!this.refreshRetreatPortTile()) {
-      this.cancelRepairRetreat();
-      return false;
-    }
-
-    // Only clear the target when there's no active aggro target this tick.
-    if (!retreatAggroTarget) {
-      this.warship.setTargetUnit(undefined);
-    }
-
-    const retreatPortTile = this.warship.warshipState().retreatPort;
-    if (retreatPortTile === undefined) {
-      return false;
-    }
-
-    const dockingRadius = this.mg.config().warshipDockingRange();
-    const dockingRadiusSq = dockingRadius * dockingRadius;
-    const distToPort = this.mg.euclideanDistSquared(
-      this.warship.tile(),
-      retreatPortTile,
-    );
-
-    if (distToPort <= dockingRadiusSq) {
-      // Check if the port has capacity available (excluding this warship from capacity check)
-      const port = this.warship
-        .owner()
-        .units(UnitType.Port)
-        .find((p) => p.tile() === retreatPortTile);
-      if (port && !this.isPortFullOfHealing(port, this.warship)) {
-        // Port has capacity - dock here
-        this.warship.setTargetTile(undefined);
-        this.warship.updateWarshipState({
-          state: "docked",
-        });
-        return true;
-      } else {
-        // Port is full - wait near port, but leave if already fully healed
-        if (this.isFullyHealed()) {
-          this.cancelRepairRetreat();
-          return false;
-        }
-        return true;
-      }
-    }
-
-    this.warship.setTargetTile(retreatPortTile);
-    const result = this.pathfinder.next(this.warship.tile(), retreatPortTile);
-    switch (result.status) {
-      case PathStatus.COMPLETE:
-        this.warship.move(result.node);
-        if (result.node === retreatPortTile) {
-          this.warship.setTargetTile(undefined);
-        }
-        break;
-      case PathStatus.NEXT:
-        this.warship.move(result.node);
-        break;
-      case PathStatus.NOT_FOUND: {
-        const newPort = this.findNearestAvailablePortTile();
-        this.warship.updateWarshipState({
-          retreatPort: newPort,
-        });
-        if (newPort === undefined) {
-          this.cancelRepairRetreat();
-        }
-        break;
-      }
-    }
-
-    return true;
-  }
-
-  private refreshRetreatPortTile(): boolean {
-    const ports = this.warship.owner().units(UnitType.Port);
-    if (ports.length === 0) {
-      return false;
-    }
-
-    const currentRetreatPort = this.warship.warshipState().retreatPort;
-
-    // Check if current retreat port still exists
-    const currentPortExists =
-      currentRetreatPort !== undefined &&
-      ports.some((port) => port.tile() === currentRetreatPort);
-
-    if (!currentPortExists) {
-      const newPort = this.findNearestAvailablePortTile();
-      this.warship.updateWarshipState({
-        retreatPort: newPort,
-      });
-      return newPort !== undefined;
-    }
-
-    // Check if current port is now full of healing (not counting arrived warships)
-    const currentPort = ports.find((p) => p.tile() === currentRetreatPort);
-    if (currentPort && this.isPortFullOfHealing(currentPort)) {
-      // Current port is at healing capacity, look for alternatives
-      const alternativePort = this.findNearestAvailablePort();
-      if (alternativePort) {
-        this.warship.updateWarshipState({
-          retreatPort: alternativePort,
-        });
-      }
-      return this.warship.warshipState().retreatPort !== undefined;
-    }
-
-    // Check if a significantly closer port is available
-    const closerPort = this.findBetterPortTile();
-    if (closerPort && closerPort !== currentRetreatPort) {
-      this.warship.updateWarshipState({
-        retreatPort: closerPort,
-      });
-      return true;
-    }
-
-    return true;
-  }
-
-  private isPortFullOfHealing(port: Unit, excludeShip?: Unit): boolean {
-    const maxShipsHealing = port.level();
-    return this.dockedShipsAtPort(port, excludeShip).length >= maxShipsHealing;
-  }
-
-  private dockedShipsAtPort(port: Unit, excludeShip?: Unit): Unit[] {
-    const dockingRadius = this.mg.config().warshipDockingRange();
-    const owner = this.warship.owner();
-
-    return this.mg
-      .nearbyUnits(port.tile(), dockingRadius, [UnitType.Warship])
-      .filter(({ unit: ship }) => {
-        if (excludeShip && ship === excludeShip) return false;
-        if (ship.owner() !== owner) return false;
-        if (ship.warshipState().state === "patrolling") return false;
-        if (ship.targetTile() !== undefined) return false;
-        return true;
-      })
-      .map(({ unit }) => unit);
-  }
-
-  private applyActiveDockedHealing(): void {
-    const dockedPort = this.currentRetreatPort();
-    if (!dockedPort) {
-      return;
-    }
-
-    const dockedShips = this.dockedShipsAtPort(dockedPort);
-    if (!dockedShips.some((ship) => ship === this.warship)) {
-      return;
-    }
-
-    const healingPool =
-      dockedPort.level() * this.mg.config().warshipPortHealingBonusPerLevel();
-    if (healingPool <= 0 || dockedShips.length === 0) {
-      return;
-    }
-
-    // Preserve fractional split healing over time with a per-ship remainder.
-    const activeHealing = healingPool / dockedShips.length;
-    this.activeHealingRemainder += activeHealing;
-    const integerHealing = Math.floor(this.activeHealingRemainder);
-    if (integerHealing <= 0) {
-      return;
-    }
-
-    this.activeHealingRemainder -= integerHealing;
-    this.warship.modifyHealth(integerHealing);
-  }
-
-  private currentRetreatPort(): Unit | undefined {
-    const retreatPort = this.warship.warshipState().retreatPort;
-    if (retreatPort === undefined) {
-      return undefined;
-    }
-
-    return this.warship
-      .owner()
-      .units(UnitType.Port)
-      .find((port) => port.tile() === retreatPort);
-  }
-
-  private nearestAvailablePortTile(
-    excludeShip?: Unit,
-  ): { tile: TileRef; distSquared: number } | undefined {
-    const ports = this.warship.owner().units(UnitType.Port);
-    const warshipTile = this.warship.tile();
-    const warshipComponent = this.mg.getWaterComponent(warshipTile);
-    if (warshipComponent === null) {
-      return undefined;
-    }
-
-    let bestTile: TileRef | undefined = undefined;
-    let bestDistance = Infinity;
-
-    for (const port of ports) {
-      if (this.isPortFullOfHealing(port, excludeShip)) {
-        continue;
-      }
-
-      const portTile = port.tile();
-      if (!this.mg.hasWaterComponent(portTile, warshipComponent)) {
-        continue;
-      }
-
-      const distance = this.mg.euclideanDistSquared(warshipTile, portTile);
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        bestTile = portTile;
-      }
-    }
-
-    return bestTile !== undefined
-      ? { tile: bestTile, distSquared: bestDistance }
-      : undefined;
-  }
-
-  private findNearestAvailablePort(): TileRef | undefined {
-    return this.nearestAvailablePortTile()?.tile;
-  }
-
-  private findBetterPortTile(): TileRef | undefined {
-    const result = this.nearestAvailablePortTile();
-    if (!result) return undefined;
-
-    let currentDistance = Infinity;
-    const currentRetreatPort = this.warship.warshipState().retreatPort;
-    if (currentRetreatPort !== undefined) {
-      currentDistance = this.mg.euclideanDistSquared(
-        this.warship.tile(),
-        currentRetreatPort,
-      );
-    }
-
-    if (
-      result.distSquared <
-      currentDistance * this.mg.config().warshipPortSwitchThreshold()
-    ) {
-      return result.tile;
-    }
-    return undefined;
-  }
-
-  private findNearestAvailablePortTile(): TileRef | undefined {
-    return this.nearestAvailablePortTile(this.warship)?.tile;
   }
 
   private shootTarget() {

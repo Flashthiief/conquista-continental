@@ -26,10 +26,18 @@ import type { GameView, PlayerView, UnitView } from "../view";
  */
 export type SpecialCommandMode =
   | "attack"
+  | "torpedo"
   | "move"
   | "patrol"
   | "plant_mine"
   | "destroyer_nuke";
+
+/** Units whose direct-fire weapon is a torpedo (pack 30/12, item 1):
+ *  pressing T with one selected arms torpedo targeting, and the next
+ *  click on an enemy launches the torpedo order immediately. */
+export function isTorpedoUnit(type: UnitType): boolean {
+  return type === UnitType.Submarine || type === UnitType.Destroyer;
+}
 
 /** Units the player can select and order around with the command bar.
  *  Mirrors the engine's CommandableUnits group so a new commandable
@@ -41,7 +49,11 @@ export function isSpecialCommandUnit(type: UnitType): boolean {
 /** Land aircraft: every tile is flyable, so land clicks are orders,
  *  not the keep-mode/ignore they are for ships. */
 export function isLandAircraft(type: UnitType): boolean {
-  return type === UnitType.Fighter || type === UnitType.Bomber;
+  return (
+    type === UnitType.Fighter ||
+    type === UnitType.Bomber ||
+    type === UnitType.Drone
+  );
 }
 
 export type SpecialClickOutcome =
@@ -98,7 +110,10 @@ export function resolveSpecialClick(
     return "destroyer_nuke";
   }
   if (click.hasEnemyTarget) return "attack";
-  if (mode === "attack") return "keep-mode";
+  // Torpedo mode (T / Torpedo button) is attack mode with a name the
+  // player can find: only a target fires, a miss stays armed and
+  // NEVER becomes a move order.
+  if (mode === "attack" || mode === "torpedo") return "keep-mode";
   if (click.isWater || click.isAircraft) return "move";
   return "ignore";
 }
@@ -501,6 +516,26 @@ export function airfieldBuildBlock(
     return (field.aircraftAssigned ?? 0) < capacity;
   });
   return hasFreeSlot ? null : "airfield_full";
+}
+
+/** Ticks a defensive-line alert stays up after the last hit (10s). */
+export const DEFENSIVE_LINE_ALERT_TICKS = 100;
+
+/**
+ * Is this anchored destroyer under attack right now (pack 30/12,
+ * item 11)? The engine stamps lastCombatTick when a warship takes
+ * damage from an attacker, so a recent stamp on an anchored hull is
+ * exactly "the line is being shot at" — no new engine field needed.
+ * Free-sailing destroyers never alert: only the line is a station
+ * the player is not watching.
+ */
+export function defensiveLineUnderAttack(
+  state: WarshipState | undefined,
+  tick: number,
+): boolean {
+  if (state?.defensiveLineAnchor === undefined) return false;
+  const last = state.lastCombatTick;
+  return last >= 0 && tick - last <= DEFENSIVE_LINE_ALERT_TICKS;
 }
 
 /** The player's own airfields as slot states, for the build surfaces. */

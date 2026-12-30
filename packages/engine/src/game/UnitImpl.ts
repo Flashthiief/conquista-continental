@@ -149,6 +149,8 @@ export class UnitImpl implements Unit {
       case UnitType.Airfield:
       case UnitType.Fighter:
       case UnitType.Bomber:
+      case UnitType.Drone:
+      case UnitType.Satellite:
         this.mg.stats().unitBuild(_owner, this._type);
     }
   }
@@ -956,6 +958,12 @@ export class UnitImpl implements Unit {
             planesInWing: this._warshipState.planesInWing,
             defensiveLineAnchor: this._warshipState.defensiveLineAnchor,
             orderedAttackBlock: this._warshipState.orderedAttackBlock,
+            repairPortId: this._warshipState.repairPortId,
+            repairReturnTile: this._warshipState.repairReturnTile,
+            repairReturnAnchor: this._warshipState.repairReturnAnchor,
+            orderedStrikeTile: this._warshipState.orderedStrikeTile,
+            suppressionTile: this._warshipState.suppressionTile,
+            suppressionUntilTick: this._warshipState.suppressionUntilTick,
           }
         : null,
       nukeState: nuke
@@ -1117,6 +1125,14 @@ export const UnitSnapshot = snapshotType({
         // Optional so snapshots from before the attack-feedback
         // round restore (the engine recomputes it next tick).
         orderedAttackBlock: zInt().optional(),
+        // Optional so snapshots from before the repair/suppression
+        // pack (30/12) restore (no repair cycle / zone in flight).
+        repairPortId: zInt().optional(),
+        repairReturnTile: zTile().optional(),
+        repairReturnAnchor: zTile().optional(),
+        orderedStrikeTile: zTile().optional(),
+        suppressionTile: zTile().optional(),
+        suppressionUntilTick: zInt().optional(),
       })
       .nullable(),
     nukeState: z

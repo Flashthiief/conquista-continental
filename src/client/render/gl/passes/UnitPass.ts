@@ -65,9 +65,11 @@ import {
   UT_BOMBER,
   UT_CARRIER_PLANE,
   UT_DESTROYER,
+  UT_DRONE,
   UT_FIGHTER,
   UT_NAVAL_MINE,
   UT_SAM_MISSILE,
+  UT_SATELLITE,
   UT_SHELL,
   UT_SUBMARINE,
   UT_TRADE_SHIP,
@@ -91,6 +93,7 @@ import {
   isOwnSubmarineCamouflaged,
   isStealthHidden,
 } from "./StealthVisibility";
+import type { VisionTracker } from "./VisionState";
 
 const UNIT_ATLAS_PATH = "atlases/unit-atlas.png";
 const SPECIAL_ATLAS_PATH = "atlases/special-unit-atlas.png";
@@ -153,33 +156,52 @@ const SPECIAL_FIRST_COL = UNIT_ORDER.indexOf(UT_SUBMARINE);
 const NAVAL_MINE_COL = UNIT_ORDER.indexOf(UT_NAVAL_MINE);
 
 /** Atlas column of the fighter (special-atlas cell 4; the bomber is
- *  the next column, cell 5, at the full special scale). */
+ *  the next column, cell 5). */
 const FIGHTER_COL = UNIT_ORDER.indexOf(UT_FIGHTER);
 
-/** Quad scale of the naval mine vs 1.9 for sub/destroyer/carrier/plane and
- *  1.0 for a warship: clearly the smallest thing on the water, still
- *  visible with its owner ring. Mirrored in unit.vert.glsl via the
+/** Atlas column of the aircraft carrier — the biggest naval hull,
+ *  but no longer city-sized (pack 30/12, item 6). */
+const CARRIER_COL = UNIT_ORDER.indexOf(UT_AIRCRAFT_CARRIER);
+
+/** Quad scale of the naval mine vs 1.5 for sub/destroyer and 1.0 for
+ *  a warship: clearly the smallest thing on the water, still visible
+ *  with its owner ring. Mirrored in unit.vert.glsl via the
  *  NAVAL_MINE_QUAD_SCALE define (x100, shaderSrc defines are integers). */
 export const NAVAL_MINE_QUAD_SCALE = 0.8;
-/** 2.4 (was 1.9 for the old 11px icons): the detailed 31px ship sprites
- *  need the room to read at normal zoom — hull length ≈2.0×unitSize,
- *  well over a warship's ≈0.85 and a trade ship's ≈0.38. */
-export const SPECIAL_QUAD_SCALE = 2.4;
-/** Fighter quad scale: smaller/agiler than the capital specials — its
- *  sprite spans ~28px of the 37px cell. Reduced 2.0→1.3 (feedback
- *  2026-12-30: planes read gigantic/disproportionate vs ships), so the
- *  airframe reads ~1.0×unitSize, still legible/clickable. Mirrored in
+/**
+ * Special naval quad scale — SAME detailed sprites, smaller quads
+ * (pack 30/12, item 6: "navais menores, mesmo sprite"). Was 2.4:
+ * hull length ≈2.0×unitSize read as a city next to structures.
+ * 1.5 (−37%) puts a sub/destroyer hull at ≈1.2×unitSize — still
+ * ~1.4× a warship's ≈0.85, legible at normal zoom, no longer
+ * dominating the coast. Sprite bboxes measured in the atlas:
+ * sub 13×30, destroyer 9×29, carrier 19×31 of the 37px cell.
+ */
+export const SPECIAL_QUAD_SCALE = 1.5;
+/** Carrier quad scale: the capital hull stays the biggest ship
+ *  (≈1.42×unitSize long, ≈0.87 wide) but at 1.7 (−29% from 2.4)
+ *  its hull is plainly smaller than a city icon on screen (city
+ *  ≈30px vs hull ≈28px at zoom 1.5; was ≈32px, city-sized) and
+ *  every plane reads smaller than it. Mirrored via CARRIER_QUAD_SCALE_X100. */
+export const CARRIER_QUAD_SCALE = 1.7;
+/** Fighter quad scale: about a coast-guard warship's size (pack
+ *  30/12: "aviões tamanho guarda costeira, menor que o carrier").
+ *  Sprite 27×29 of 37px: 1.0 reads ≈0.78×unitSize long vs the
+ *  warship's ≈0.85 — same class, far under the carrier's ≈1.42.
+ *  Was 2.0 → 1.3 (30/12 morning) → 1.0. Mirrored in
  *  unit.vert.glsl via the FIGHTER_QUAD_SCALE_X100 define. */
-export const FIGHTER_QUAD_SCALE = 1.3;
-/** Bomber quad scale: was SPECIAL_QUAD_SCALE 2.4 (same as destroyer/
- *  carrier hulls — feedback 2026-12-30: planes gigantic; its 33px
- *  wingspan read ~2.1×unitSize). 1.55 is ~35% smaller (~1.4×unitSize),
- *  still the biggest plane. Mirrored via PLANE_QUAD_SCALE_X100. */
-export const PLANE_QUAD_SCALE = 1.55;
-/** Carrier-plane quad scale: its sprite is only 15px in the 37px cell,
- *  so it already read ~1.0×unitSize at 2.4; 2.0 (~0.8×unitSize, -17%)
- *  shrinks it without making it vanish next to its carrier. */
-export const CARRIER_PLANE_QUAD_SCALE = 2.0;
+export const FIGHTER_QUAD_SCALE = 1.0;
+/** Bomber quad scale: only a little bigger than the fighter (pack
+ *  30/12: "bombardeiro pouco maior que o caça"). Sprite 33×31:
+ *  1.15 reads ≈0.96×unitSize long / ≈1.03 wingspan, ~23% over the
+ *  fighter, still well under the carrier. Was 2.4 → 1.55 → 1.15.
+ *  Mirrored via PLANE_QUAD_SCALE_X100. */
+export const PLANE_QUAD_SCALE = 1.15;
+/** Carrier-plane quad scale: its sprite is only 15×14 in the 37px
+ *  cell, so 1.6 reads ≈0.61×unitSize — the smallest plane, clearly
+ *  a deck aircraft next to its ≈1.42×unitSize carrier, still
+ *  visible. Was 2.4 → 2.0 → 1.6. */
+export const CARRIER_PLANE_QUAD_SCALE = 1.6;
 
 /** Atlas columns of the bomber and carrier plane (plane scale above). */
 const BOMBER_COL = UNIT_ORDER.indexOf(UT_BOMBER);
@@ -236,6 +258,8 @@ const MISSILE_TYPES: ReadonlySet<string> = new Set([
   UT_CARRIER_PLANE, // flies: drawn above structures like a projectile
   UT_FIGHTER,
   UT_BOMBER,
+  UT_DRONE, // flies: drawn above structures
+  UT_SATELLITE, // orbit marker (own/allied only)
   UT_SAM_MISSILE,
   UT_SHELL,
   UT_MIRV_WARHEAD,
@@ -466,6 +490,7 @@ export class UnitPass {
   // Trade-friendly detection: enemy trade ships heading to a self/allied port
   private localPlayerID = 0;
   private friendlyOwners = new Set<number>();
+  private visionTracker: VisionTracker | null = null;
   private structures: Map<number, UnitState> = new Map();
 
   constructor(
@@ -492,6 +517,10 @@ export class UnitPass {
     for (let col = 0; col < UNIT_ORDER.length; col++) {
       this.typeToAtlasCol.set(UNIT_ORDER[col], col);
     }
+    // Recon aliases (no atlas growth): drone = carrier-plane cell
+    // (small plane), satellite = MIRV cell (orbit marker).
+    this.typeToAtlasCol.set(UT_DRONE, CARRIER_PLANE_COL);
+    this.typeToAtlasCol.set(UT_SATELLITE, UNIT_ORDER.indexOf(UT_MIRV));
 
     // Compile shaders
     this.program = createProgram(
@@ -504,6 +533,8 @@ export class UnitPass {
         FIGHTER_COL,
         BOMBER_COL,
         CARRIER_PLANE_COL,
+        CARRIER_COL,
+        CARRIER_QUAD_SCALE_X100: Math.round(CARRIER_QUAD_SCALE * 100),
         NAVAL_MINE_QUAD_SCALE_X100: Math.round(NAVAL_MINE_QUAD_SCALE * 100),
         FIGHTER_QUAD_SCALE_X100: Math.round(FIGHTER_QUAD_SCALE * 100),
         PLANE_QUAD_SCALE_X100: Math.round(PLANE_QUAD_SCALE * 100),
@@ -734,9 +765,17 @@ export class UnitPass {
 
       if (atlasIdx === undefined) continue;
 
+      // Fog of war: enemy units outside vision are not drawn at
+      // all (camouflaged drone / enemy satellite included).
+      if (this.visionTracker && !this.visionTracker.isUnitVisible(unit)) {
+        continue;
+      }
+
       // Stealth: an enemy submarine/mine is not drawn at all unless a
-      // friendly destroyer's sonar covers it or it fired recently.
+      // friendly destroyer's sonar covers it, it fired recently, or
+      // a friendly drone is over it (live reveal, no delay).
       if (
+        !(this.visionTracker?.droneCovers(unit) ?? false) &&
         isStealthHidden(
           unit,
           sonarPositions,
@@ -785,6 +824,15 @@ export class UnitPass {
 
       let flags = FLAG_NORMAL;
       if (
+        unit.unitType === UT_DRONE &&
+        this.localPlayerID > 0 &&
+        (unit.ownerID === this.localPlayerID ||
+          this.friendlyOwners.has(unit.ownerID))
+      ) {
+        // Own/allied drone is camouflaged: slight transparency so
+        // the owner reads it as hidden from enemies.
+        flags = FLAG_STEALTH_DIM;
+      } else if (
         isOwnSubmarineCamouflaged(
           unit,
           this.localPlayerID,
@@ -819,14 +867,9 @@ export class UnitPass {
         const isPlane =
           unit.unitType === UT_CARRIER_PLANE ||
           unit.unitType === UT_FIGHTER ||
-          unit.unitType === UT_BOMBER;
-        heading = this.headingSmoother.update(
-          unit.id,
-          x,
-          y,
-          isPlane,
-          gameTick,
-        );
+          unit.unitType === UT_BOMBER ||
+          unit.unitType === UT_DRONE;
+        heading = this.headingSmoother.update(unit.id, x, y, isPlane, gameTick);
       }
 
       if (isMissile) {
@@ -882,6 +925,9 @@ export class UnitPass {
   }
   setLocalPlayer(id: number): void {
     this.localPlayerID = id;
+  }
+  setVisionTracker(tracker: VisionTracker): void {
+    this.visionTracker = tracker;
   }
   setAllies(allies: Set<number>): void {
     this.friendlyOwners = allies;

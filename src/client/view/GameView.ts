@@ -352,6 +352,10 @@ export class GameView implements GameLike {
       if (pu.embargoes !== undefined) {
         this._relationsDirty = true;
       }
+      if (pu.wars !== undefined) {
+        // War declared/ended: purple borders must refresh.
+        this._relationsDirty = true;
+      }
 
       if (existing !== undefined) {
         existing.applyUpdate(pu);

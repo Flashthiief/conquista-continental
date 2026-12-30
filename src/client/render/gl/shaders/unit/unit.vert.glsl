@@ -79,6 +79,14 @@ void main() {
     float(CARRIER_PLANE_QUAD_SCALE_X100) / 100.0,
     isCarrierPlane
   );
+  // Carrier: biggest hull, still well under a city icon and above
+  // every plane (pack 30/12, item 6 — same sprite, smaller quad).
+  float isCarrier = step(abs(atlasCol - float(CARRIER_COL)), 0.5);
+  specialScale = mix(
+    specialScale,
+    float(CARRIER_QUAD_SCALE_X100) / 100.0,
+    isCarrier
+  );
   float quadScale = scale * mix(1.0, specialScale, isSpecial);
 
   // UNIT_SIZE is in world-space tiles — no zoom division needed.

@@ -4,7 +4,9 @@ import { ClientEnv } from "../../src/client/ClientEnv";
 import {
   composeGameVersion,
   currentGameVersion,
+  PACK_VERSION_LABEL,
   renderNavVersion,
+  renderPackVersionBadge,
   taggedGameVersion,
 } from "../../src/client/GameVersion";
 
@@ -166,5 +168,19 @@ describe("renderNavVersion", () => {
     document.body.innerHTML = '<span id="something-else"></span>';
 
     expect(renderNavVersion()).toBe(0);
+  });
+});
+
+// Pack 30/12, item 11: the pack build is visible on screen during a
+// match, so a cached old build is identifiable at a glance.
+describe("pack version badge", () => {
+  it("stamps the pack label once and is idempotent", () => {
+    document.body.innerHTML = "";
+    renderPackVersionBadge();
+    renderPackVersionBadge();
+    const badges = document.querySelectorAll("#pack-version-badge");
+    expect(badges).toHaveLength(1);
+    expect(badges[0].textContent).toContain(PACK_VERSION_LABEL);
+    expect(PACK_VERSION_LABEL).toBe("v30.12-pack");
   });
 });

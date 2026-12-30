@@ -9,6 +9,7 @@ import {
   zTile,
 } from "@openfront/engine-lib/snapshot/SnapshotType";
 import { z } from "zod";
+import { fighterDamageTaken } from "../game/AirLevel";
 import { Execution, Game, Player, Unit } from "../game/Game";
 import { PathFinding } from "../pathfinding/PathFinder";
 import { PathStatus, SteppingPathFinder } from "../pathfinding/types";
@@ -120,10 +121,7 @@ export class ShellExecution implements Execution {
       this.target.modifyHealth(-this.effectOnTarget(), this._owner);
       // Revide (Matheus 2026-12-29): a fighter answers the ship
       // that shot it, so record the firing unit on the fighter.
-      if (
-        this.target.type() === UnitType.Fighter &&
-        this.target.isActive()
-      ) {
+      if (this.target.type() === UnitType.Fighter && this.target.isActive()) {
         this.target.updateWarshipState({
           lastAttackerUnitId: this.ownerUnit.id(),
           lastAttackerTick: this.mg.ticks(),
@@ -176,6 +174,12 @@ export class ShellExecution implements Execution {
       } else if (this.target.type() === UnitType.AircraftCarrier) {
         shellDamage = Math.round((shellDamage * 50) / 100);
       }
+    }
+
+    // Fighter over its own territory takes half (pack 30/12,
+    // item 9); outside its territory the shell lands in full.
+    if (this.target.type() === UnitType.Fighter) {
+      shellDamage = fighterDamageTaken(this.mg, this.target, shellDamage);
     }
 
     return shellDamage;

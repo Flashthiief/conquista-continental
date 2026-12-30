@@ -74,6 +74,37 @@ export function taggedGameVersion(rawVersion: string): string {
   return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
 }
 
+/**
+ * Diplomacy of War pack label shown on screen during a match (pack
+ * 30/12, item 11): the player must be able to tell WHICH build is
+ * running before debugging behaviour that may belong to the old one
+ * (cached browser build). Bump this with each pack; it sits beside
+ * the upstream version, it does not replace it.
+ */
+export const PACK_VERSION_LABEL = "v30.12-pack";
+
+/**
+ * Stamp the pack badge into the page (bottom-left, quiet, never
+ * intercepts clicks). Idempotent: called every controller tick, it
+ * creates the element once and then only re-asserts the label, so a
+ * HUD rebuild that wipes the body cannot lose it for long.
+ */
+export function renderPackVersionBadge(root: ParentNode = document): void {
+  let el = root.querySelector<HTMLElement>("#pack-version-badge");
+  if (el === null) {
+    el = document.createElement("div");
+    el.id = "pack-version-badge";
+    el.style.cssText =
+      "position:fixed;left:8px;bottom:8px;z-index:35;pointer-events:none;" +
+      "font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;" +
+      "letter-spacing:.08em;color:rgba(255,255,255,.72);" +
+      "background:rgba(10,22,38,.55);padding:2px 6px;border-radius:4px";
+    document.body.appendChild(el);
+  }
+  const label = `Diplomacy of War ${PACK_VERSION_LABEL}`;
+  if (el.textContent !== label) el.textContent = label;
+}
+
 /** The nav bar's version elements, in both the mobile and desktop nav bars. */
 const NAV_VERSION_SELECTOR = "#game-version, .game-version-display";
 

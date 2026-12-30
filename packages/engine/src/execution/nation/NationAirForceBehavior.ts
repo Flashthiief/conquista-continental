@@ -94,7 +94,8 @@ export class NationAirForceBehavior {
     if (
       this.game.config().isUnitDisabled(UnitType.Airfield) ||
       (this.game.config().isUnitDisabled(UnitType.Fighter) &&
-        this.game.config().isUnitDisabled(UnitType.Bomber))
+        this.game.config().isUnitDisabled(UnitType.Bomber) &&
+        this.game.config().isUnitDisabled(UnitType.Drone))
     ) {
       return;
     }
@@ -145,6 +146,11 @@ export class NationAirForceBehavior {
     // only when a buy happens (submarine mirror).
     if (this.player.units(UnitType.Bomber).length > 0) {
       this.retaskBombers(warEnemy());
+    }
+    // Recon (fog pack): the drone watches the war enemy (or home
+    // airspace in peace); retasked on the same cadence as bombers.
+    if (this.player.units(UnitType.Drone).length > 0) {
+      this.retaskDrones(warEnemy());
     }
 
     const airfields = this.activeAirfields();
@@ -230,6 +236,15 @@ export class NationAirForceBehavior {
       }
     }
 
+    // Recon (fog pack): one drone per nation before a second
+    // airfield, on a thick reserve so it never starves the fighter/
+    // bomber plan above; a satellite only for a rich nation with a
+    // silo. Same prices/rules as the human — the bot's eye is a
+    // real unit that SAM/AA can kill, not free omniscience.
+    if (this.maybeBuildRecon(airfields, warEnemy())) {
+      return;
+    }
+
     // Nothing bought: if every base is full and a second airfield is
     // still allowed, that is the buy the aircraft are waiting on.
     if (
@@ -251,7 +266,8 @@ export class NationAirForceBehavior {
   private aircraftCount(): number {
     return (
       this.player.units(UnitType.Fighter).length +
-      this.player.units(UnitType.Bomber).length
+      this.player.units(UnitType.Bomber).length +
+      this.player.units(UnitType.Drone).length
     );
   }
 
@@ -263,7 +279,7 @@ export class NationAirForceBehavior {
   private hasSlot(field: Unit): boolean {
     if (!airfieldHasSlot(this.game, field)) return false;
     const pending = this.player
-      .units(UnitType.Fighter, UnitType.Bomber)
+      .units(UnitType.Fighter, UnitType.Bomber, UnitType.Drone)
       .filter(
         (unit) =>
           unit.isActive() &&
@@ -682,6 +698,74 @@ export class NationAirForceBehavior {
       }
     }
     return best;
+  }
+
+  /** Drone patrol centre: the war enemy's spawn (public capital
+   *  knowledge, like the name on the map), else home airspace. The
+   *  drone execution clamps it to range of its base. */
+  private reconTargetTile(
+    warEnemy: Player | undefined,
+    fallback: TileRef,
+  ): TileRef {
+    return warEnemy?.spawnTile() ?? fallback;
+  }
+
+  private retaskDrones(warEnemy: Player | undefined): void {
+    for (const drone of this.player.units(UnitType.Drone)) {
+      if (!drone.isActive() || drone.isUnderConstruction()) continue;
+      const home = this.player
+        .units(UnitType.Airfield)
+        .find((field) => field.id() === drone.warshipState().homeAirfieldId);
+      const centre = this.reconTargetTile(
+        warEnemy,
+        home?.tile() ?? drone.tile(),
+      );
+      if (drone.warshipState().patrolTile !== centre) {
+        drone.updateWarshipState({ patrolTile: centre });
+      }
+    }
+  }
+
+  private maybeBuildRecon(
+    airfields: Unit[],
+    warEnemy: Player | undefined,
+  ): boolean {
+    if (!this.game.config().fogOfWar()) return false;
+    // Drone first: cheap eye, one per nation, thick reserve.
+    if (
+      !this.game.config().isUnitDisabled(UnitType.Drone) &&
+      this.player.units(UnitType.Drone).length === 0 &&
+      this.affordable(UnitType.Drone, 2.5)
+    ) {
+      const field = airfields.find((f) => this.hasSlot(f));
+      if (field !== undefined) {
+        const centre = this.reconTargetTile(warEnemy, field.tile());
+        if (this.player.canBuild(UnitType.Drone, centre) !== false) {
+          this.game.addExecution(
+            new ConstructionExecution(this.player, UnitType.Drone, centre),
+          );
+          return true;
+        }
+      }
+    }
+    // Satellite: rich nations only (spare covers it 2.5x), one at a
+    // time, launched from an existing silo over the war enemy.
+    if (
+      !this.game.config().isUnitDisabled(UnitType.Satellite) &&
+      this.player.units(UnitType.Satellite).length === 0 &&
+      this.player.units(UnitType.MissileSilo).length > 0 &&
+      this.affordable(UnitType.Satellite, 2.5)
+    ) {
+      const silo = this.player.units(UnitType.MissileSilo)[0]!;
+      const centre = this.reconTargetTile(warEnemy, silo.tile());
+      if (this.player.canBuild(UnitType.Satellite, centre) !== false) {
+        this.game.addExecution(
+          new ConstructionExecution(this.player, UnitType.Satellite, centre),
+        );
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Spare gold covers the cost `spareMultiple` times over. */

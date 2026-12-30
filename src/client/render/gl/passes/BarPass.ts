@@ -20,6 +20,7 @@ import { UT_MISSILE_SILO, UT_SAM_LAUNCHER } from "../../types";
 import type { RenderSettings } from "../RenderSettings";
 import { createProgram } from "../utils/GlUtils";
 import { friendlySonarPositions, isStealthHidden } from "./StealthVisibility";
+import type { VisionTracker } from "./VisionState";
 
 import barFragSrc from "../shaders/bar/bar.frag.glsl?raw";
 import barVertSrc from "../shaders/bar/bar.vert.glsl?raw";
@@ -68,6 +69,7 @@ export class BarPass {
   private warshipMaxHealth: number;
   private localPlayerID = 0;
   private friendlyOwners = new Set<number>();
+  private visionTracker: VisionTracker | null = null;
   private veterancyHealthBonus: number;
 
   constructor(
@@ -152,8 +154,14 @@ export class BarPass {
     for (const unit of mobileUnits.values()) {
       if (unit.health === null || unit.health <= 0) continue;
       if (unit.dockedAircraft) continue; // parked plane: no sprite, no bar
-      // A hidden submarine/mine must not leak through its health bar.
+      // Fog-hidden enemy units must not leak through a health bar.
+      if (this.visionTracker && !this.visionTracker.isUnitVisible(unit)) {
+        continue;
+      }
+      // A hidden submarine/mine must not leak through its health bar
+      // (a friendly drone over it reveals it live, bar included).
       if (
+        !(this.visionTracker?.droneCovers(unit) ?? false) &&
         isStealthHidden(
           unit,
           sonarPositions,
@@ -198,6 +206,10 @@ export class BarPass {
 
   setAllies(allies: Set<number>): void {
     this.friendlyOwners = allies;
+  }
+
+  setVisionTracker(tracker: VisionTracker): void {
+    this.visionTracker = tracker;
   }
 
   /** Render bars. Call once per frame after FX, before names. */

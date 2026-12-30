@@ -21,6 +21,8 @@ import {
   airfieldHasSlot,
   aircraftAssignedCount,
   airLevelOf,
+  fighterDamageDealt,
+  fighterDamageTaken,
   assignHomeAirfield,
   homeAirfield,
   nearestAirfieldWithSlot,
@@ -104,7 +106,6 @@ const FIGHTER_SCAN_PERIOD = 3;
  * cycle, return to refuel, out again — not an eternal wanderer. */
 const FIGHTER_STANDBY_TICKS = 200; // 20s on the ground between rondas
 const FIGHTER_RONDA_TICKS = 400; // 40s airborne per ronda
-const FIGHTER_REFUEL_TICKS = 100; // 10s refuel/repair after landing
 /** Revide window: a fighter answers the ship that shot it. */
 const FIGHTER_REVIDE_TICKS = 300;
 const BOMBER_SCAN_PERIOD = 10;
@@ -219,10 +220,18 @@ abstract class AircraftExecution implements Execution {
     this.random = new PseudoRandom(mg.ticks() * 31 + 11);
     if (isUnit(this.input)) {
       this.unit = this.input;
-      this.buildTicksLeft = this.unit.isUnderConstruction()
-        ? (mg.unitInfo(this.unitType).constructionDuration ?? 0)
-        : 0;
       syncAirLevel(mg, this.unit);
+      // Replacement cooldown (pack 30/12, item 8): bomber 20s /
+      // fighter 10s at airfield level 1, shrinking with level.
+      this.buildTicksLeft =
+        this.unit.isUnderConstruction() && !mg.config().instantBuild()
+          ? mg
+              .config()
+              .aircraftReplacementCooldownTicks(
+                this.unitType,
+                airLevelOf(this.unit),
+              )
+          : 0;
       this.phase = "docked"; // fighter starts on the ground (scramble/ronda)
       this.readyTick =
         this.unitType === UnitType.Fighter
@@ -248,7 +257,14 @@ abstract class AircraftExecution implements Execution {
       this.unitType === UnitType.Fighter
         ? mg.ticks() + FIGHTER_STANDBY_TICKS
         : 0;
-    this.buildTicksLeft = mg.unitInfo(this.unitType).constructionDuration ?? 0;
+    this.buildTicksLeft = mg.config().instantBuild()
+      ? 0
+      : mg
+          .config()
+          .aircraftReplacementCooldownTicks(
+            this.unitType,
+            airLevelOf(this.unit),
+          );
     if (this.buildTicksLeft > 0) {
       this.unit.setUnderConstruction(true);
     }
@@ -666,10 +682,18 @@ export class FighterExecution extends AircraftExecution {
       target.delete(true, this.unit.owner());
       this.scrambleTargetId = undefined;
     } else {
-      target.modifyHealth(
-        -config.fighterDamage(airLevelOf(this.unit)),
-        this.unit.owner(),
+      // Home-territory advantage (item 9): +50% dealt over own
+      // territory, -50% taken by a fighter over ITS own; outside
+      // home territory both are even (50/50).
+      let points = fighterDamageDealt(
+        this.mg,
+        this.unit,
+        config.fighterDamage(airLevelOf(this.unit)),
       );
+      if (target.type() === UnitType.Fighter) {
+        points = fighterDamageTaken(this.mg, target, points);
+      }
+      target.modifyHealth(-points, this.unit.owner());
     }
     return true;
   }
@@ -690,7 +714,14 @@ export class FighterExecution extends AircraftExecution {
     if (this.phase === "returning") {
       if (home === undefined || this.flyToward(home.tile())) {
         this.phase = "docked";
-        this.readyTick = this.mg.ticks() + FIGHTER_REFUEL_TICKS;
+        // Replacement/refuel cooldown (item 8): 10s at airfield
+        // level 1, shrinking with level.
+        this.readyTick =
+          this.mg.ticks() +
+          config.aircraftReplacementCooldownTicks(
+            UnitType.Fighter,
+            airLevelOf(this.unit),
+          );
         this.unit.updateWarshipState({ escortBomberId: undefined });
         this.scrambleTargetId = undefined;
       }
@@ -704,6 +735,15 @@ export class FighterExecution extends AircraftExecution {
       if (home !== undefined) this.flyToward(home.tile());
       if (this.unit.health() < this.unit.maxHealth()) {
         this.unit.modifyHealth(this.unit.maxHealth());
+      }
+      // Refuelling/rearming (item 8): no launch — scramble,
+      // escort or ronda — until the cooldown ends. A freshly
+      // built fighter's initial standby is readyTick too, but
+      // scramble/escort still launch it (standby only paces the
+      // ronda): that window is marked by patrolUntilTick === 0
+      // and full health; a landed fighter has flown a ronda.
+      if (this.mg.ticks() < this.readyTick && this.patrolUntilTick !== 0) {
+        return;
       }
       if (this.escortBomber() !== undefined) {
         this.phase = "patrol";
@@ -865,7 +905,11 @@ export class FighterExecution extends AircraftExecution {
           this.lastShotTick = this.mg.ticks();
           this.unit.updateWarshipState({ isInCombat: true });
           attacker.modifyHealth(
-            -Math.floor(config.fighterDamage(airLevelOf(this.unit)) / 2),
+            -fighterDamageDealt(
+              this.mg,
+              this.unit,
+              Math.floor(config.fighterDamage(airLevelOf(this.unit)) / 2),
+            ),
             this.unit.owner(),
           );
         }
@@ -967,6 +1011,106 @@ export class BomberExecution extends AircraftExecution {
     );
   }
 
+  /**
+   * Front suppression (pack 30/12, item 10): the player aims the
+   * bomber at a land front (orderedStrikeTile, or a move order
+   * onto land) and the strike suppresses the advance there for
+   * 30s instead of damaging a structure; zones from several
+   * bombers stack (AttackExecution applies speed/loss factors).
+   * In an active war a docked bomber also auto-scrambles against
+   * an incoming land advance on its owner/ally within range of
+   * the base — bots get this for free, same execution.
+   */
+  private frontGatePlayer(tile: TileRef): Player | undefined {
+    const owner = this.unit.owner();
+    const tileOwner = this.mg.owner(tile);
+    if (
+      tileOwner.isPlayer() &&
+      tileOwner !== owner &&
+      !owner.isFriendly(tileOwner)
+    ) {
+      return tileOwner;
+    }
+    // Own/ally front: the gate is against the advancing attacker.
+    const radius = this.mg.config().bomberSuppressionRadius();
+    for (const defender of [owner, ...owner.allies()]) {
+      for (const attack of defender.incomingAttacks()) {
+        if (!attack.isActive() || attack.retreating()) continue;
+        const attacker = attack.attacker();
+        if (attacker === owner || owner.isFriendly(attacker)) continue;
+        for (const border of attack.borderTiles()) {
+          if (this.mg.euclideanDistSquared(border, tile) <= radius * radius) {
+            return attacker;
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** Nearest incoming land-advance front tile in range of base. */
+  private incomingFrontTile(home: Unit): TileRef | undefined {
+    const owner = this.unit.owner();
+    const range = this.mg.config().bomberRange();
+    let best: TileRef | undefined;
+    let bestDist = Infinity;
+    for (const defender of [owner, ...owner.allies()]) {
+      for (const attack of defender.incomingAttacks()) {
+        if (!attack.isActive() || attack.retreating()) continue;
+        const attacker = attack.attacker();
+        if (attacker === owner || owner.isFriendly(attacker)) continue;
+        // Automatic sorties only in active war / vs tribes /
+        // classic rules, like automatic structure strikes.
+        if (
+          this.mg.config().strongDiplomacy() &&
+          attacker.type() !== PlayerType.Bot &&
+          !this.mg.isWarActive(owner, attacker)
+        ) {
+          continue;
+        }
+        for (const border of attack.borderTiles()) {
+          const d = this.mg.euclideanDistSquared(home.tile(), border);
+          if (d <= range * range && d < bestDist) {
+            bestDist = d;
+            best = border;
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Fly the front sortie; true when this tick was consumed. */
+  private tickFrontStrike(): boolean {
+    const tile = this.unit.warshipState().orderedStrikeTile;
+    if (tile === undefined) return false;
+    if (!this.mg.isValidRef(tile) || !this.mg.isLand(tile)) {
+      this.unit.updateWarshipState({ orderedStrikeTile: undefined });
+      this.phase = "returning";
+      return true;
+    }
+    const strikeRange = this.mg.config().bomberStrikeRange();
+    const inRange =
+      this.mg.euclideanDistSquared(this.unit.tile(), tile) <=
+      strikeRange * strikeRange;
+    if (inRange || this.flyToward(tile)) {
+      const gate = this.frontGatePlayer(tile);
+      if (gate === undefined || this.gateAllows(gate)) {
+        this.unit.updateWarshipState({
+          isInCombat: true,
+          orderedStrikeTile: undefined,
+          suppressionTile: tile,
+          suppressionUntilTick:
+            this.mg.ticks() + this.mg.config().bomberSuppressionTicks(),
+        });
+      } else {
+        this.unit.updateWarshipState({ orderedStrikeTile: undefined });
+      }
+      this.phase = "returning";
+    }
+    return true;
+  }
+
   protected tickAircraft(): void {
     const config = this.mg.config();
     const home = homeAirfield(this.mg, this.unit);
@@ -1009,6 +1153,7 @@ export class BomberExecution extends AircraftExecution {
     }
 
     if (this.phase === "outbound") {
+      if (this.tickFrontStrike()) return;
       const target = this.orderedTarget() ?? this.unit.targetUnit();
       if (
         target === undefined ||
@@ -1062,6 +1207,54 @@ export class BomberExecution extends AircraftExecution {
     // Full repair while rearming at base.
     if (this.unit.health() < this.unit.maxHealth()) {
       this.unit.modifyHealth(this.unit.maxHealth());
+    }
+
+    // A move order onto land is a front-strike order for a bomber
+    // (item 10); onto water/own rear it is just cleared (bombers
+    // always rearm at base, they do not patrol).
+    const moveTile = this.unit.warshipState().orderedMoveTile;
+    if (moveTile !== undefined) {
+      this.unit.updateWarshipState({
+        orderedMoveTile: undefined,
+        ...(this.mg.isValidRef(moveTile) && this.mg.isLand(moveTile)
+          ? { orderedStrikeTile: moveTile }
+          : {}),
+      });
+    }
+    // Front strike first: ordered tile, else auto-scramble
+    // against an incoming land advance (defence before offence).
+    let strikeTile = this.unit.warshipState().orderedStrikeTile;
+    if (
+      strikeTile === undefined &&
+      this.orderedTarget() === undefined &&
+      this.scanDue(BOMBER_SCAN_PERIOD)
+    ) {
+      strikeTile = this.incomingFrontTile(home);
+      if (strikeTile !== undefined) {
+        this.unit.updateWarshipState({ orderedStrikeTile: strikeTile });
+      }
+    }
+    if (strikeTile !== undefined) {
+      if (
+        !this.mg.isValidRef(strikeTile) ||
+        !this.mg.isLand(strikeTile) ||
+        this.mg.euclideanDistSquared(home.tile(), strikeTile) >
+          config.bomberRange() * config.bomberRange()
+      ) {
+        // Out of reach/invalid: order held only if valid land;
+        // the bomber stays docked either way.
+        if (!this.mg.isValidRef(strikeTile) || !this.mg.isLand(strikeTile)) {
+          this.unit.updateWarshipState({ orderedStrikeTile: undefined });
+        }
+        return;
+      }
+      const gate = this.frontGatePlayer(strikeTile);
+      if (gate !== undefined && !this.gateAllows(gate)) {
+        return; // Declaration warning running: wait on the ground.
+      }
+      this.phase = "outbound";
+      this.assignEscort(home);
+      return;
     }
 
     let target = this.orderedTarget();
@@ -1194,7 +1387,16 @@ export class BomberExecution extends AircraftExecution {
 
   private land(): void {
     this.phase = "docked";
-    this.readyTick = this.mg.ticks() + this.mg.config().bomberRearmTicks();
+    // Replacement/rearm cooldown (item 8): 20s at airfield level
+    // 1, shrinking with level. Price stays fixed (2M).
+    this.readyTick =
+      this.mg.ticks() +
+      this.mg
+        .config()
+        .aircraftReplacementCooldownTicks(
+          UnitType.Bomber,
+          airLevelOf(this.unit),
+        );
     this.unit.setTargetUnit(undefined);
   }
 

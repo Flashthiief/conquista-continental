@@ -1852,11 +1852,28 @@ export class PlayerImpl implements Player {
     return closest?.unit ?? false;
   }
 
+  /**
+   * Hard alive cap reached (pack 30/12, item 7): 20 carriers /
+   * 30 airfields per player, counting hulls/bases under
+   * construction. A count cap, not a price — infinite gold
+   * (cost 0) does not buy past it. Upgrading an existing
+   * airfield is not a new base and stays allowed at the cap.
+   */
+  private atUnitCap(unitType: UnitType): boolean {
+    const cap = this.mg.config().maxUnitsPerPlayer(unitType);
+    if (!Number.isFinite(cap)) return false;
+    return this.units(unitType).filter((unit) => unit.isActive()).length >= cap;
+  }
+
   private canBuildUnitType(
     unitType: UnitType,
     knownCost: Gold | null = null,
+    forUpgrade = false,
   ): boolean {
     if (this.mg.config().isUnitDisabled(unitType)) {
+      return false;
+    }
+    if (!forUpgrade && this.atUnitCap(unitType)) {
       return false;
     }
     const cost = knownCost ?? this.mg.unitInfo(unitType).cost(this.mg, this);
@@ -1898,7 +1915,7 @@ export class PlayerImpl implements Player {
     ) {
       return false;
     }
-    if (!this.canBuildUnitType(unit.type())) {
+    if (!this.canBuildUnitType(unit.type(), null, true)) {
       return false;
     }
     if (!this.isUnitValidToUpgrade(unit)) {
@@ -1943,7 +1960,21 @@ export class PlayerImpl implements Player {
       let canUpgrade: number | false = false;
       let canBuild: TileRef | false = false;
 
-      if (tile !== null && this.canBuildUnitType(u, cost) && !inSpawnPhase) {
+      // At the airfield cap a new base costs 3.2M on paper but an
+      // upgrade may cost far less: offer the upgrade on its own
+      // affordability, not the build price.
+      const airfieldUpgradeAffordable =
+        u === UnitType.Airfield &&
+        tile !== null &&
+        (() => {
+          const existing = this.findExistingUnitToUpgrade(u, tile);
+          return existing !== false && this.canUpgradeUnit(existing);
+        })();
+      if (
+        tile !== null &&
+        (this.canBuildUnitType(u, cost, true) || airfieldUpgradeAffordable) &&
+        !inSpawnPhase
+      ) {
         if (this.canUpgradeUnitType(u)) {
           const existingUnit = this.findExistingUnitToUpgrade(u, tile);
           if (
@@ -1953,7 +1984,11 @@ export class PlayerImpl implements Player {
             canUpgrade = existingUnit.id();
           }
         }
-        canBuild = this.canSpawnUnitType(u, tile, validTiles);
+        // At the hard cap (item 7) a NEW hull/base is refused
+        // even with infinite gold; upgrading stays offered above.
+        canBuild = this.atUnitCap(u)
+          ? false
+          : this.canSpawnUnitType(u, tile, validTiles);
       }
 
       // A hold-to-build preview may need the new placement's rails even
@@ -2046,7 +2081,10 @@ export class PlayerImpl implements Player {
         return false;
       case UnitType.Fighter:
       case UnitType.Bomber:
+      case UnitType.Drone:
         return this.aircraftSpawn(targetTile);
+      case UnitType.Satellite:
+        return this.satelliteSpawn(targetTile);
       case UnitType.Shell:
       case UnitType.SAMMissile:
         return targetTile;
@@ -2212,6 +2250,21 @@ export class PlayerImpl implements Player {
         field.isActive() &&
         !field.isUnderConstruction() &&
         airfieldHasSlot(this.mg, field),
+    );
+    return best?.tile() ?? false;
+  }
+
+  /**
+   * Satellite launch: from an own active missile silo (the closest
+   * to the ordered scan centre); the silo's level becomes the
+   * satellite's level. No silo = canBuild false, which disables
+   * the build button and makes nation AI skip the buy.
+   */
+  satelliteSpawn(tile: TileRef): TileRef | false {
+    const best = findClosestBy(
+      this.units(UnitType.MissileSilo),
+      (silo) => this.mg.manhattanDist(silo.tile(), tile),
+      (silo) => silo.isActive() && !silo.isUnderConstruction(),
     );
     return best?.tile() ?? false;
   }

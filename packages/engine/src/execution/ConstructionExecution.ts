@@ -32,6 +32,7 @@ import { MirvExecution } from "./MIRVExecution";
 import { MissileSiloExecution } from "./MissileSiloExecution";
 import { NukeExecution } from "./NukeExecution";
 import { PortExecution } from "./PortExecution";
+import { DroneExecution, SatelliteExecution } from "./ReconExecution";
 import { SAMLauncherExecution } from "./SAMLauncherExecution";
 import {
   AircraftCarrierExecution,
@@ -254,6 +255,16 @@ export class ConstructionExecution implements Execution {
       case UnitType.Bomber:
         this.mg.addExecution(
           new BomberExecution({ owner: player, patrolTile: this.tile }),
+        );
+        break;
+      case UnitType.Drone:
+        this.mg.addExecution(
+          new DroneExecution({ owner: player, patrolTile: this.tile }),
+        );
+        break;
+      case UnitType.Satellite:
+        this.mg.addExecution(
+          new SatelliteExecution({ owner: player, patrolTile: this.tile }),
         );
         break;
       case UnitType.NavalMine:

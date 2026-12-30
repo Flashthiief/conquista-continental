@@ -16,7 +16,11 @@ import {
   zTile,
 } from "@openfront/engine-lib/snapshot/SnapshotType";
 import { z } from "zod";
-import { homeAirfield, nearestAirfieldWithSlot } from "../game/AirLevel";
+import {
+  fighterDamageTaken,
+  homeAirfield,
+  nearestAirfieldWithSlot,
+} from "../game/AirLevel";
 import {
   Execution,
   Game,
@@ -56,6 +60,18 @@ import {
   nearestWaterTile,
   patrolEndpoints,
 } from "./SeaNavigation";
+import {
+  chooseRepairPort,
+  currentRepairPort,
+  endRepair,
+  healDockedTick,
+  isRepairing,
+  needsRepair,
+  repairPortBlock,
+  repairPortFull,
+  repairQuiet,
+  startRepair,
+} from "./ShipRepair";
 
 /**
  * Special naval units (fatia 6; rodada 28/12 regras do Matheus) and
@@ -248,10 +264,105 @@ abstract class SpecialNavalExecution implements Execution {
     if (this.escapeRiver()) {
       return;
     }
+    // Repair cycle (pack 30/12, itens 3/4): under 30% HP the ship
+    // leaves formation and repairs at an own/ally port. A manual
+    // order always wins — handleRepair cancels the cycle and
+    // steps aside when one stands.
+    if (this.handleRepair()) {
+      return;
+    }
     if (!this.handlePlayerOrder()) {
       this.tickUnit();
     }
   }
+
+  /**
+   * Repair cycle for special ships. True when it consumed the
+   * tick (sailing to / waiting off / docked at the repair port).
+   * Mines never repair. See execution/ShipRepair.ts for rules.
+   */
+  private handleRepair(): boolean {
+    if (this.unitType === UnitType.NavalMine) return false;
+    const state = this.unit.warshipState();
+    const manualOrder =
+      state.orderedMoveTile !== undefined ||
+      state.orderedTargetId !== undefined ||
+      state.orderedPlantTile !== undefined ||
+      // An anchor appearing mid-repair is a new line order (the
+      // cycle cleared the old anchor when it started).
+      (isRepairing(this.unit) && state.defensiveLineAnchor !== undefined);
+    if (manualOrder) {
+      if (isRepairing(this.unit)) endRepair(this.unit, false);
+      return false;
+    }
+    if (this.unit.owner().inDoomsdayClock()) {
+      if (isRepairing(this.unit)) endRepair(this.unit, true);
+      return false;
+    }
+    if (!isRepairing(this.unit)) {
+      if (!needsRepair(this.mg, this.unit)) return false;
+      const port = chooseRepairPort(this.mg, this.unit);
+      if (port === undefined) return false;
+      startRepair(this.mg, this.unit, port);
+    }
+    if (this.unit.health() >= this.unit.maxHealth()) {
+      endRepair(this.unit, true);
+      return false;
+    }
+    let port = currentRepairPort(this.mg, this.unit);
+    const block =
+      port === undefined ? null : repairPortBlock(this.mg, this.unit, port);
+    if (port === undefined || (block !== null && block !== "blockade")) {
+      const alternative = chooseRepairPort(this.mg, this.unit);
+      if (alternative === undefined) {
+        if (port === undefined) {
+          endRepair(this.unit, true);
+          return false;
+        }
+        // Only blocked ports exist: keep heading/waiting at the
+        // current one; healing stays paused while blocked.
+      } else if (alternative !== port) {
+        port = alternative;
+        this.unit.updateWarshipState({
+          repairPortId: port.id(),
+          retreatPort: port.tile(),
+          state: "retreating",
+        });
+      }
+    }
+    if (port === undefined) return false;
+    const range = this.mg.config().shipRepairDockingRange();
+    const distSq = this.mg.euclideanDistSquared(this.unit.tile(), port.tile());
+    if (distSq > range * range) {
+      this.unit.updateWarshipState({ state: "retreating" });
+      this.defensiveFireWhileRetreating();
+      const every = this.unitType === UnitType.AircraftCarrier ? 2 : 1;
+      if (every === 1 || this.mg.ticks() % every === 0) {
+        this.moveToward(port.tile());
+      }
+      return true;
+    }
+    if (repairPortFull(this.mg, port, this.unit)) {
+      // Capacity full: wait stopped off the port, no healing.
+      this.unit.updateWarshipState({ state: "retreating" });
+      this.defensiveFireWhileRetreating();
+      return true;
+    }
+    this.unit.updateWarshipState({ state: "docked" });
+    this.unit.setTargetUnit(undefined);
+    // Stopped, slow, only out of combat with no pursuer and no
+    // blockade: anything else pauses healing in place.
+    if (block === null && repairQuiet(this.mg, this.unit)) {
+      healDockedTick(this.mg, this.unit, port);
+      if (this.unit.health() >= this.unit.maxHealth()) {
+        endRepair(this.unit, true);
+      }
+    }
+    return true;
+  }
+
+  /** Destroyer covering its own retreat; other specials hold fire. */
+  protected defensiveFireWhileRetreating(): void {}
 
   /**
    * Emergency exit: a special ship on a river tile (built before the
@@ -454,11 +565,17 @@ abstract class SpecialNavalExecution implements Execution {
   /** Fire the main weapon at an ordered target in range. */
   protected fireOrdered(_target: Unit): void {}
 
-  /** Record weapon cooldown end for the client display. */
+  /**
+   * Record weapon cooldown end for the client display. Never
+   * shortens a longer reload already showing: the destroyer's
+   * fast cannon (1s) must not hide its torpedo reload (5s).
+   */
   protected markWeaponFired(cooldown: number): void {
-    this.unit.updateWarshipState({
-      weaponReadyTick: this.mg.ticks() + cooldown,
-    });
+    const ready = this.mg.ticks() + cooldown;
+    const current = this.unit.warshipState().weaponReadyTick ?? 0;
+    if (ready > current || current <= this.mg.ticks()) {
+      this.unit.updateWarshipState({ weaponReadyTick: ready });
+    }
   }
 
   protected abstract tickUnit(): void;
@@ -610,7 +727,13 @@ abstract class SpecialNavalExecution implements Execution {
     if (Structures.has(target.type())) {
       target.damageStructure(points, owner);
     } else {
-      target.modifyHealth(-points, owner);
+      // Fighter over its own territory takes half (item 9): AA
+      // shells included. Outside its territory, full damage.
+      const dealt =
+        target.type() === UnitType.Fighter
+          ? fighterDamageTaken(this.mg, target, points)
+          : points;
+      target.modifyHealth(-dealt, owner);
     }
   }
 
@@ -1297,6 +1420,49 @@ export class DestroyerExecution extends SpecialNavalExecution {
     return true;
   }
 
+  /**
+   * Covering the repair retreat (pack 30/12): AA plus torpedo /
+   * fast cannon at military ships in an active war — the same
+   * automatic rules as patrol, without leaving the retreat leg.
+   * A submarine/carrier holds fire while retreating (stealth /
+   * no direct weapon).
+   */
+  protected override defensiveFireWhileRetreating(): void {
+    const config = this.mg.config();
+    this.tickAntiAir();
+    const target = this.findTarget(
+      [
+        UnitType.AircraftCarrier,
+        UnitType.Warship,
+        UnitType.Destroyer,
+        UnitType.TransportShip,
+      ],
+      config.destroyerTorpedoRange(),
+      (candidate) =>
+        !config.strongDiplomacy() ||
+        candidate.owner().type() === PlayerType.Bot ||
+        this.mg.isWarActive(this.unit.owner(), candidate.owner()),
+    );
+    if (target !== undefined) this.fireTorpedo(target);
+    const surface = this.findTarget(
+      [
+        UnitType.TransportShip,
+        UnitType.Warship,
+        UnitType.Destroyer,
+        UnitType.AircraftCarrier,
+      ],
+      config.destroyerGunRange(),
+    );
+    if (
+      surface !== undefined &&
+      this.cooldownReady(this.lastGunTick, config.destroyerGunCooldown()) &&
+      this.gateAllows(surface.owner())
+    ) {
+      this.lastGunTick = this.mg.ticks();
+      this.damage(surface, config.destroyerGunDamage());
+    }
+  }
+
   /** Anchored line-mates within coordination range (incl. self=0). */
   private lineMates(): number {
     if (this.unit.warshipState().defensiveLineAnchor === undefined) return 0;
@@ -1410,7 +1576,12 @@ export class DestroyerExecution extends SpecialNavalExecution {
         this.fireTorpedo(intruder);
       }
       const surface = this.findTarget(
-        [UnitType.TransportShip, UnitType.Warship, UnitType.AircraftCarrier],
+        [
+          UnitType.TransportShip,
+          UnitType.Warship,
+          UnitType.Destroyer,
+          UnitType.AircraftCarrier,
+        ],
         config.destroyerGunRange(),
       );
       if (
@@ -1521,10 +1692,16 @@ export class DestroyerExecution extends SpecialNavalExecution {
       this.fireTorpedo(torpTarget);
     }
 
-    // 5) Weak surface gun (warships/carriers outgun it). Planes are
+    // 5) Normal fast cannon (pack 30/12, item 2), firing alongside
+    // the torpedo. Planes are
     // the AA magazine's job, never the surface gun's.
     const surface = this.findTarget(
-      [UnitType.TransportShip, UnitType.Warship, UnitType.AircraftCarrier],
+      [
+        UnitType.TransportShip,
+        UnitType.Warship,
+        UnitType.Destroyer,
+        UnitType.AircraftCarrier,
+      ],
       config.destroyerGunRange(),
     );
     if (

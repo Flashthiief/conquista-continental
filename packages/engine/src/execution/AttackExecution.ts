@@ -41,6 +41,16 @@ export const INSTANT_CONQUEST_TILES = 100;
 export class AttackExecution implements Execution {
   private active: boolean = true;
   private toConquer = new FlatBinaryHeap();
+  /**
+   * Suppression budget debt (pack 30/12, item 10): when a front
+   * tile already costs a whole tick, dividing its tickFraction
+   * by the suppression factor cannot slow the advance below one
+   * tile per tick unless the overspend carries into later ticks.
+   * Only accumulated while suppression zones cover the front;
+   * capped so a lifted zone does not stall the attack for long.
+   * Not snapshotted: a restore loses at most two ticks of delay.
+   */
+  private suppressionBudgetCarry = 0;
 
   private random = new PseudoRandom(123);
 
@@ -330,8 +340,23 @@ export class AttackExecution implements Execution {
     }
 
     const borderSize = this.attack.borderSize() + this.random.nextInt(0, 5);
+    // Bomber front suppression (pack 30/12, item 10): zones the
+    // defender's/ally bombers struck on this front. Advancing
+    // through a suppressed tile costs more tick budget (delay)
+    // and more attacker troops (suppression), scaling with how
+    // many bombers' zones overlap that tile.
+    const suppressionZones = this.suppressionZones(targetPlayer);
+    const suppressionRadius = this.mg.config().bomberSuppressionRadius();
     // Each tile consumes a fraction of the tick; conquer until it is spent.
-    let tickBudget = 1;
+    let tickBudget =
+      suppressionZones.length > 0 ? 1 + this.suppressionBudgetCarry : 1;
+    if (suppressionZones.length === 0) {
+      this.suppressionBudgetCarry = 0;
+    } else if (tickBudget <= 0) {
+      // Still paying off suppression delay: no advance this tick.
+      this.suppressionBudgetCarry = tickBudget;
+      return;
+    }
 
     while (tickBudget > 0) {
       if (troopCount < 1) {
@@ -367,11 +392,28 @@ export class AttackExecution implements Execution {
         continue;
       }
       this.addNeighbors(tileToConquer);
-      const { attackerTroopLoss, defenderTroopLoss, tickFraction } = this.mg
+      let { attackerTroopLoss, defenderTroopLoss, tickFraction } = this.mg
         .config()
         .attackLogic(
           this.attackLogicInput(troopCount, tileToConquer, borderSize),
         );
+      let zonesHere = 0;
+      for (const zone of suppressionZones) {
+        if (
+          this.mg.euclideanDistSquared(zone, tileToConquer) <=
+          suppressionRadius * suppressionRadius
+        ) {
+          zonesHere++;
+        }
+      }
+      if (zonesHere > 0) {
+        tickFraction /= this.mg
+          .config()
+          .bomberSuppressionSpeedFactor(zonesHere);
+        attackerTroopLoss *= this.mg
+          .config()
+          .bomberSuppressionLossFactor(zonesHere);
+      }
       tickBudget -= tickFraction;
       troopCount -= attackerTroopLoss;
       this.attack.setTroops(troopCount);
@@ -381,6 +423,45 @@ export class AttackExecution implements Execution {
       this._owner.conquer(tileToConquer);
       this.handleDeadDefender();
     }
+    if (suppressionZones.length > 0) {
+      this.suppressionBudgetCarry = Math.max(-2, Math.min(0, tickBudget));
+    }
+  }
+
+  /**
+   * Active bomber suppression zones covering this defence: the
+   * defender's and allies'/teammates' bombers whose last front
+   * strike is still suppressing. Usually empty (one bomber-list
+   * scan per defender/ally); zones never stack from one bomber.
+   */
+  private suppressionZones(defender: Player | null): TileRef[] {
+    if (defender === null) return [];
+    const zones: TileRef[] = [];
+    const defenders = [defender, ...defender.allies()];
+    if (defender.team() !== null) {
+      for (const player of this.mg.allPlayers()) {
+        if (
+          player !== defender &&
+          defender.isOnSameTeam(player) &&
+          !defenders.includes(player)
+        ) {
+          defenders.push(player);
+        }
+      }
+    }
+    for (const player of defenders) {
+      for (const bomber of player.units(UnitType.Bomber)) {
+        if (!bomber.isActive()) continue;
+        const state = bomber.warshipState();
+        if (
+          state.suppressionTile !== undefined &&
+          (state.suppressionUntilTick ?? 0) > this.mg.ticks()
+        ) {
+          zones.push(state.suppressionTile);
+        }
+      }
+    }
+    return zones;
   }
 
   private attackLogicInput(

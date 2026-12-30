@@ -43,6 +43,8 @@ export const otherUnits = [
   "airf",
   "fght",
   "bomb",
+  "dron",
+  "sate",
 ] as const;
 export const OtherUnitSchema = z.enum(otherUnits);
 export type OtherUnit = z.infer<typeof OtherUnitSchema>;
@@ -60,7 +62,9 @@ export type OtherUnitType =
   | UnitType.NavalMine
   | UnitType.Airfield
   | UnitType.Fighter
-  | UnitType.Bomber;
+  | UnitType.Bomber
+  | UnitType.Drone
+  | UnitType.Satellite;
 
 export const unitTypeToOtherUnit = {
   [UnitType.City]: "city",
@@ -77,6 +81,8 @@ export const unitTypeToOtherUnit = {
   [UnitType.Airfield]: "airf",
   [UnitType.Fighter]: "fght",
   [UnitType.Bomber]: "bomb",
+  [UnitType.Drone]: "dron",
+  [UnitType.Satellite]: "sate",
 } as const satisfies Record<OtherUnitType, OtherUnit>;
 
 // Attacks

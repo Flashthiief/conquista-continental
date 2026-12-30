@@ -50,7 +50,6 @@ function spawnDestroyer(owner: Player, x: number, y: number) {
   return destroyer;
 }
 
-
 function enableDiplomacy(): void {
   const config = game.config() as TestConfig;
   config.setStrongDiplomacy(true);
@@ -113,7 +112,7 @@ describe("destroyer torpedo vs any ship (29/12g)", () => {
     });
     executeTicks(game, 5);
     expect(carrier.health()).toBe(900 - 450);
-    expect(warship.health()).toBe(1000 - 70); // surface gun only; torpedo went to the carrier
+    expect(warship.health()).toBe(1000 - 60); // fast cannon only (pack 30/12); torpedo went to the carrier
     expect(destroyer.isActive()).toBe(true);
   });
 

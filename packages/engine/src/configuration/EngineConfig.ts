@@ -417,17 +417,31 @@ export class EngineConfig extends Config {
           (numUnits: number) => Math.min(3_200_000, pow2(numUnits) * 200_000),
           UnitType.Airfield,
         );
+      // Fixed aircraft price (pack 30/12, item 8): a replacement
+      // fighter always costs 600k and a bomber always 2M, however
+      // many the player already fields — the airfield cap/slots
+      // and the replacement cooldown pace the air force, not an
+      // escalating sticker. (Was 600k+300k/unit and 2M+1M/unit.)
       case UnitType.Fighter:
-        return this.costWrapper(
-          (numUnits: number) =>
-            Math.min(2_400_000, 600_000 + numUnits * 300_000),
-          UnitType.Fighter,
-        );
+        return this.costWrapper(() => 600_000, UnitType.Fighter);
       case UnitType.Bomber:
+        return this.costWrapper(() => 2_000_000, UnitType.Bomber);
+      // Recon: drone is a cheap expendable eye (250k, under a
+      // fighter's 600k; the airfield slot it occupies is the real
+      // opportunity cost). Satellite is dear (3M, above a bomber,
+      // well under a carrier): unkillable area vision, paid for
+      // with the 60s launch prep and the delayed picture.
+      case UnitType.Drone:
         return this.costWrapper(
           (numUnits: number) =>
-            Math.min(8_000_000, 2_000_000 + numUnits * 1_000_000),
-          UnitType.Bomber,
+            Math.min(1_000_000, 250_000 + numUnits * 125_000),
+          UnitType.Drone,
+        );
+      case UnitType.Satellite:
+        return this.costWrapper(
+          (numUnits: number) =>
+            Math.min(9_000_000, 3_000_000 + numUnits * 1_500_000),
+          UnitType.Satellite,
         );
       case UnitType.AtomBomb:
         return this.costWrapper(() => 750_000, UnitType.AtomBomb);
@@ -843,10 +857,13 @@ export class EngineConfig extends Config {
     return 5;
   }
 
-  /** Health at or below which a warship retreats to repair, as a percent of its
-   *  (veterancy-adjusted) max health, so the threshold scales with max health. */
+  /** Health below which a ship leaves formation to repair (pack
+   *  30/12, item 4: under 30% for every ship, coast guard
+   *  included — was 75% for the warship alone, which pulled it
+   *  out of every fight it was winning), as a percent of its
+   *  (veterancy-adjusted) max health. */
   warshipRetreatHealthPercent(): number {
-    return 75;
+    return this.shipRepairThresholdPercent();
   }
 
   warshipPassiveHealing(): number {

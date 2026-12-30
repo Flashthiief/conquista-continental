@@ -26,6 +26,7 @@ import { BuildCarrierPlaneExecution } from "../BuildCarrierPlaneExecution";
 import { ConstructionExecution } from "../ConstructionExecution";
 import { spacedAnchor } from "../DefensiveLineExecution";
 import { isSeaPort, isSeaTile } from "../SeaNavigation";
+import { isRepairing, needsRepair } from "../ShipRepair";
 import { UpgradeStructureExecution } from "../UpgradeStructureExecution";
 import { personalityOf } from "./DiplomacyStrategy";
 import {
@@ -51,6 +52,16 @@ export class NationWarshipBehavior {
     private emojiBehavior: NationEmojiBehavior,
     private nukeFund: NukeFund | null = null,
   ) {}
+
+  /**
+   * Repair cycle (pack 30/12, itens 3/4): bot ships use the same
+   * repair executions as humans — under 30% they leave formation
+   * and repair at an own/ally port (ally bots accept, paid per
+   * HP). The bot layer must not retask such a ship mid-cycle.
+   */
+  private shipRepairingOrCrippled(ship: Unit): boolean {
+    return isRepairing(ship) || needsRepair(this.game, ship);
+  }
 
   snapshot(w: SnapshotWriter): Versioned {
     // Sets are iterated in order and may hold dead units.
@@ -414,6 +425,7 @@ export class NationWarshipBehavior {
         .filter((p) => {
           const patrolTile = p.warshipState().patrolTile;
           return (
+            !this.shipRepairingOrCrippled(p) &&
             patrolTile !== undefined &&
             // Dont send ships which are already traveling
             this.game.manhattanDist(p.tile(), patrolTile) < 130
@@ -778,6 +790,7 @@ export class NationWarshipBehavior {
     if (valuable.length === 0) return;
     for (const d of destroyers) {
       if (d.warshipState().defensiveLineAnchor !== undefined) continue;
+      if (this.shipRepairingOrCrippled(d)) continue;
       const nearPort = valuable.some(
         (port) =>
           this.game.euclideanDistSquared(d.tile(), port.tile()) <= 70 * 70,
@@ -853,6 +866,7 @@ export class NationWarshipBehavior {
         !d.isUnderConstruction() &&
         d.warshipState().orderedTargetId === undefined &&
         d.warshipState().orderedPlantTile === undefined &&
+        !this.shipRepairingOrCrippled(d) &&
         (d.warshipState().minePlantReadyTick ?? 0) <= now &&
         d.health() * 2 >= d.maxHealth(),
     );
@@ -1214,6 +1228,7 @@ export class NationWarshipBehavior {
     if (threat !== undefined) {
       for (const destroyer of this.player.units(UnitType.Destroyer)) {
         if (destroyer.warshipState().orderedTargetId !== undefined) continue;
+        if (this.shipRepairingOrCrippled(destroyer)) continue;
         // A threat inside a river is out of a destroyer's reach (too
         // big for the channel); anchoring there parks it at the mouth.
         if (!isSeaTile(this.game, threat.tile())) continue;
@@ -1239,6 +1254,7 @@ export class NationWarshipBehavior {
       for (const destroyer of this.player.units(UnitType.Destroyer)) {
         if (destroyer.warshipState().orderedTargetId !== undefined) continue;
         if (destroyer.warshipState().orderedPlantTile !== undefined) continue;
+        if (this.shipRepairingOrCrippled(destroyer)) continue;
         destroyer.updateWarshipState({ patrolTile: carriers[0].tile() });
         destroyer.setTargetTile(undefined);
       }
@@ -1247,6 +1263,7 @@ export class NationWarshipBehavior {
     if (warEnemy !== undefined) {
       const enemyPort = warEnemy.units(UnitType.Port)[0];
       for (const ship of offensive) {
+        if (this.shipRepairingOrCrippled(ship)) continue;
         if (ship.type() === UnitType.Submarine) {
           // Stealth rule: the submarine fires ONLY on an explicit
           // order, so the AI decision is to order a target now
@@ -1287,6 +1304,7 @@ export class NationWarshipBehavior {
     // recall offensive ships patrolling a foreign coast to our own
     // ports; the next war retasks them again.
     for (const ship of offensive) {
+      if (this.shipRepairingOrCrippled(ship)) continue;
       if (
         ship.type() === UnitType.Submarine &&
         ship.warshipState().orderedTargetId !== undefined

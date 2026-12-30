@@ -10,6 +10,11 @@ import { PlayerLike } from "@openfront/engine-api/game/ReadViews";
 import { GameConfig } from "@openfront/engine-api/Schemas";
 import { pow } from "../DetMath";
 import { DoomsdayClockSpeed } from "../game/DoomsdayClock";
+import {
+  droneVisionRadius,
+  satelliteDelayTicks,
+  satelliteVisionRadius,
+} from "../Recon";
 import { assertNever } from "../Util";
 
 export interface NukeMagnitude {
@@ -343,6 +348,23 @@ export class Config {
         info = {
           maxHealth: 800,
           constructionDuration: this.instantBuild() ? 0 : 15 * 10,
+        };
+        break;
+      // Recon (fatia FOG/DRONE/SATÉLITE). Drone: fragile (200 HP —
+      // two destroyer-AA shells, one SAM, two fighter bursts), built
+      // at an airfield in 8s. Satellite: no health pool that matters
+      // (nothing can target it) and a LONG launch preparation (60s)
+      // at the silo before the sweep starts.
+      case UnitType.Drone:
+        info = {
+          maxHealth: 200,
+          constructionDuration: this.instantBuild() ? 0 : 8 * 10,
+        };
+        break;
+      case UnitType.Satellite:
+        info = {
+          maxHealth: 1000,
+          constructionDuration: this.instantBuild() ? 0 : 60 * 10,
         };
         break;
       case UnitType.Shell:
@@ -685,15 +707,27 @@ export class Config {
   destroyerDepthChargeCooldown(): Tick {
     return this.destroyerTorpedoCooldown();
   }
-  /** Weak surface gun: a destroyer loses a straight fight to a warship. */
+  /**
+   * Normal fast cannon (pack 30/12, item 2): the destroyer fights
+   * with BOTH weapons — torpedo (450/5s) and a normal surface
+   * cannon firing every second. Was a weak gun (70/2s = 35 dps,
+   * "loses a straight fight to a warship"); now 60/1s = 60 dps
+   * alongside the torpedo, so a 750k destroyer clearly beats one
+   * 250k coast guard (whose shell is already cut to 40% against
+   * it, 30/12) while three coast guards still threaten it: their
+   * reduced shells (~50 dps each) sink it in ~5s, about when its
+   * torpedo+cannon finish the first of them. The cannon never
+   * targets a submarine (torpedo-only rule) or a trade ship on
+   * its own.
+   */
   destroyerGunRange(): number {
     return 90;
   }
   destroyerGunDamage(): number {
-    return 70;
+    return 60;
   }
   destroyerGunCooldown(): Tick {
-    return 20; // 2s
+    return 10; // 1s: fast normal cannon, torpedo reloads apart
   }
   /**
    * Mine counterplay (rodada 29/12d, feedback do Matheus jogando:
@@ -1010,6 +1044,131 @@ export class Config {
    */
   bomberStrikeRange(): number {
     return 8;
+  }
+
+  // --- Pack 30/12 (itens 3/4/7/8/9/10) ---
+
+  /**
+   * Hard alive caps per player (item 7): at most 20 aircraft
+   * carriers and a generous 30 airfields. The cap is a hull/base
+   * count, not a price: it holds even with infinite gold (cost 0
+   * does not buy a 21st carrier). Upgrading an existing airfield
+   * at the cap stays allowed; only a NEW hull/base is refused.
+   * Other types are uncapped here (price curves pace them).
+   */
+  maxUnitsPerPlayer(type: UnitType): number {
+    if (type === UnitType.AircraftCarrier) return 20;
+    if (type === UnitType.Airfield) return 30;
+    return Number.POSITIVE_INFINITY;
+  }
+
+  /**
+   * Ship repair (itens 3/4). A ship below 30% HP leaves its
+   * formation (defensive-line anchor / patrol station), sails to
+   * the nearest reachable own or ally port, stops there and
+   * repairs SLOWLY, then returns to its station. Own port is
+   * free; an ally port charges shipRepairGoldPerHp per HP healed,
+   * paid to the port's owner (bots use and accept this exactly
+   * like humans — same executions, no consent step). Healing
+   * itself only runs stopped at the port, out of combat for
+   * shipRepairQuietTicks and with no pursuer targeting the ship;
+   * entering combat, a pursuer arriving or an enemy defensive
+   * line blockading the port pauses it. A manual order always
+   * wins over the repair cycle. Blocked ports: the port owner is
+   * at war with the ship owner, is allied/friendly with a player
+   * at active war with the ship owner (the attacker's ally does
+   * not host repairs), or an enemy defensive line blockades the
+   * port. Rate: warshipPortHealingBonusPerLevel (5) HP/tick per
+   * port level, capacity = port level ships at once — a warship
+   * from 30% needs ~14s at a level-1 port, ~5s at level 3.
+   */
+  shipRepairThresholdPercent(): number {
+    return 30;
+  }
+  shipRepairGoldPerHp(): number {
+    return 100;
+  }
+  shipRepairQuietTicks(): Tick {
+    return 100; // 10s without dealing/taking damage
+  }
+  shipRepairDockingRange(): number {
+    return 10;
+  }
+
+  /**
+   * Aircraft replacement/rearm cooldown (item 8): bomber 20s,
+   * fighter 10s at airfield level 1, shrinking 15% per extra
+   * airfield level (floor 40% of base: bomber 20/17/14/11/8s,
+   * fighter 10/8.5/7/5.5/4s at levels 1-5+). Applies to the
+   * bomber's rearm after landing, the fighter's refuel/repair
+   * after landing, and building a replacement aircraft at the
+   * base. The PRICE is fixed (EngineConfig: fighter 600k, bomber
+   * 2M at any count/level) — levelling the airfield buys time
+   * and damage, never a dearer plane.
+   */
+  aircraftReplacementCooldownTicks(type: UnitType, airLevel: number): Tick {
+    const base = type === UnitType.Bomber ? 200 : 100;
+    const levels = Math.min(4, Math.max(0, airLevel - 1));
+    return Math.max(
+      Math.round(base * 0.4),
+      Math.round(base * (1 - 0.15 * levels)),
+    );
+  }
+
+  /**
+   * Fighter home-territory advantage (item 9): a fighter fighting
+   * over its OWN territory deals +50% damage and takes -50%
+   * damage (ground radar, short lines, home crowd). Outside its
+   * own territory it is even — 50/50, no bonus either way. SAM
+   * hitkill is unchanged (the SAM stays the hard counter).
+   */
+  fighterHomeDamageMultiplier(): number {
+    return 1.5;
+  }
+  fighterHomeDefenseMultiplier(): number {
+    return 0.5;
+  }
+
+  /**
+   * Bomber front suppression (item 10): a bomber ordered onto a
+   * land front (or auto-scrambled against an incoming land
+   * advance in war) strikes the front tile and suppresses it for
+   * 30s in a 35-tile radius instead of damaging a structure.
+   * A land attack advancing through the zone is delayed and
+   * suppressed, scaling with the number of bombers whose zones
+   * overlap the front: speed x0.55 / x0.40 / x0.30 and attacker
+   * troop losses x1.20 / x1.35 / x1.50 for 1 / 2 / 3+ bombers.
+   * One bomber buys the defender time; a wing can stall a push,
+   * but never stops it outright and deals no direct troop kills.
+   */
+  bomberSuppressionRadius(): number {
+    return 35;
+  }
+  bomberSuppressionTicks(): Tick {
+    return 300; // 30s per front strike
+  }
+  bomberSuppressionSpeedFactor(zones: number): number {
+    return zones >= 3 ? 0.3 : zones === 2 ? 0.4 : zones === 1 ? 0.55 : 1;
+  }
+  bomberSuppressionLossFactor(zones: number): number {
+    return zones >= 3 ? 1.5 : zones === 2 ? 1.35 : zones === 1 ? 1.2 : 1;
+  }
+
+  // --- Recon / fog (fatia FOG/DRONE/SATÉLITE) ---
+  // Radii/delays live in engine-lib Recon.ts (shared with the
+  // client fog); these wrappers keep the Config surface uniform.
+  /** Fog of war is part of the strong-diplomacy (Conquista) rules. */
+  fogOfWar(): boolean {
+    return this.strongDiplomacy();
+  }
+  droneVisionRadius(airLevel: number): number {
+    return droneVisionRadius(airLevel);
+  }
+  satelliteVisionRadius(level: number): number {
+    return satelliteVisionRadius(level);
+  }
+  satelliteDelayTicks(level: number): number {
+    return satelliteDelayTicks(level);
   }
 
   /** Structure damage points that knock one level off a structure. */

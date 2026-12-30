@@ -1567,7 +1567,7 @@ export class GameImpl implements Game {
         declaredAt: this._ticks,
         activeAt: this._ticks,
       });
-      this.chainAllyWars(attacker, target, true);
+      this.chainAllyWars(attacker, target, true, this._ticks);
       return "betrayal";
     }
     if (this.treatyState(attacker, target) !== null) {
@@ -1653,6 +1653,7 @@ export class GameImpl implements Game {
     target: Player,
     immediate = false,
     chain = true,
+    forcedActiveAt?: Tick,
   ): void {
     // A declaration moots any pending ultimatum between the pair.
     this._ultimatums.delete(this.warKey(declarer, target));
@@ -1670,14 +1671,19 @@ export class GameImpl implements Game {
       }
       this._ultimatumJustCauses.delete(this.warKey(declarer, target));
     }
+    // Chain declarations inherit the ORIGINAL declaration's
+    // activeAt exactly (mesmo aviso): every war in the chain
+    // unlocks on the same tick, whatever just-cause shortening
+    // the ally might separately hold.
+    const activeAt = forcedActiveAt ?? this._ticks + warningTicks;
     this._wars.set(this.warKey(declarer, target), {
       ...this.pairIds(declarer, target),
       declarerSmallID: declarer.smallID(),
       declaredAt: this._ticks,
-      activeAt: this._ticks + warningTicks,
+      activeAt,
     });
     const seconds = Math.round(
-      (warningTicks * this.config().msPerTick()) / 1000,
+      ((activeAt - this._ticks) * this.config().msPerTick()) / 1000,
     );
     this.displayMessage(
       "events_display.war_declared_outgoing",
@@ -1698,7 +1704,7 @@ export class GameImpl implements Game {
       declarer.id(),
     );
     target.updateRelation(declarer, -50);
-    if (chain) this.chainAllyWars(declarer, target, immediate);
+    if (chain) this.chainAllyWars(declarer, target, immediate, activeAt);
   }
 
   /**
@@ -1720,6 +1726,7 @@ export class GameImpl implements Game {
     aggressor: Player,
     victim: Player,
     immediate: boolean,
+    activeAt: Tick = 0,
   ): void {
     if (!this.config().strongDiplomacy()) return;
     const allies = [...victim.allies()].sort(
@@ -1737,7 +1744,16 @@ export class GameImpl implements Game {
           MessageType.WAR_DECLARED,
           ally.id(),
           undefined,
-          { name: aggressor.displayName(), ally: victim.displayName() },
+          {
+            name: aggressor.displayName(),
+            ally: victim.displayName(),
+            seconds: Math.max(
+              0,
+              Math.round(
+                ((activeAt - this._ticks) * this.config().msPerTick()) / 1000,
+              ),
+            ),
+          },
           undefined,
           aggressor.id(),
         );
@@ -1752,6 +1768,10 @@ export class GameImpl implements Game {
         aggressor,
         immediate || this.isBetrayalExposed(aggressor),
         false,
+        // Mesmo aviso: unlocks with the original declaration —
+        // unless the aggressor is exposed for betrayal, which
+        // drops the warning for everyone (existing rule).
+        this.isBetrayalExposed(aggressor) ? this._ticks : activeAt,
       );
       this.displayMessage(
         "events_display.war_ally_joined",

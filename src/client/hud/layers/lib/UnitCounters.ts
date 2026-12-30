@@ -82,6 +82,16 @@ export const PLAYER_INFO_UNIT_COUNTERS: readonly UnitCounter[] = [
     icon: "BomberIconWhite.svg",
     labelKey: "unit_type.bomber",
   },
+  {
+    type: UnitType.Drone,
+    icon: "DroneIconWhite.svg",
+    labelKey: "unit_type.drone",
+  },
+  {
+    type: UnitType.Satellite,
+    icon: "SatelliteIconWhite.svg",
+    labelKey: "unit_type.satellite",
+  },
 ];
 
 /** The five special naval units, for tests and other counter surfaces. */
@@ -98,4 +108,11 @@ export const AIR_FORCE_UNIT_TYPES: readonly UnitType[] = [
   UnitType.Airfield,
   UnitType.Fighter,
   UnitType.Bomber,
+  UnitType.Drone,
+];
+
+/** Recon units (fog pack), for tests and other counter surfaces. */
+export const RECON_UNIT_TYPES: readonly UnitType[] = [
+  UnitType.Drone,
+  UnitType.Satellite,
 ];

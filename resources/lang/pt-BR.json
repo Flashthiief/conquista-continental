@@ -301,13 +301,16 @@
       "naval_mine": "Mina camuflada plantada por um destroyer (não se constrói no porto): fica parada onde foi plantada e afunda num golpe só o navio inimigo que passar, mercante incluído. Nos primeiros 10s ela já detona mas ainda não pode ser varrida; depois, só destroyer limpa, de perto e uma por vez. Não se move nem ataca por comando.",
       "airfield": "Base em terra para caças e bombardeiros. Melhorável: a capacidade de aeronaves sobe com o nível (1 no nível 1, até 3), e a aeronave baseada recebe o nível do aeródromo como nível aéreo, que aumenta o dano dela. Posicione a até 175 tiles (raio do bombardeiro; caça patrulha a 120) do que você quer atacar. Clique num caça/bombardeiro baseado para selecionar e dar ordem.",
       "fighter": "Interceptador baseado num aeródromo (ocupa vaga lá; aeródromo nível 1 tem 1 vaga: ou caça ou bombardeiro). Patrulha/intercepta a até 120 tiles do aeródromo-casa. Fica pousado de prontidão: decola sozinho pra interceptar bomba atômica entrando sem SAM cobrindo, escolta bombardeiro com a escolta ligada e faz ronda em ciclo, voltando à base pra reabastecer. Revida o navio que atirar nele, com dano defensivo. Não ataca solo nem navio por conta própria e não intercepta Hydra nem MIRV. SAM inimigo derruba ele. O nível aéreo vem do aeródromo-casa.",
-      "bomber": "Aeronave de ataque pesado baseada num aeródromo (precisa de vaga livre lá). Bombardeia qualquer estrutura ou unidade a até 175 tiles do aeródromo-casa, menos o SAM, que é o counter dele e derruba ele no raio. Um golpe preciso por surtida, só no alvo, sem área irradiada como míssil; depois volta para pousar e rearma por 20s. Não acerta submarino nem aeronave. AA de destroyer e caça inimigo também derrubam ele. O nível aéreo vem do aeródromo-casa e aumenta o dano. Clique nele e depois no alvo para atacar, ou em qualquer tile para mover/patrulhar ali."
+      "bomber": "Aeronave de ataque pesado baseada num aeródromo (precisa de vaga livre lá). Bombardeia qualquer estrutura ou unidade a até 175 tiles do aeródromo-casa, menos o SAM, que é o counter dele e derruba ele no raio. Um golpe preciso por surtida, só no alvo, sem área irradiada como míssil; depois volta para pousar e rearma por 20s. Não acerta submarino nem aeronave. AA de destroyer e caça inimigo também derrubam ele. O nível aéreo vem do aeródromo-casa e aumenta o dano. Clique nele e depois no alvo para atacar, ou em qualquer tile para mover/patrulhar ali.",
+      "drone": "Drone de vigilância camuflado baseado num aeródromo (ocupa vaga; nível = nível do aeródromo). Clique onde ele deve patrulhar (até 160 tiles da base): visão AO VIVO num raio largo e revela submarino inimigo embaixo dele sem atraso — você guarda a última posição por ~30s depois de perder contato. O inimigo só enxerga ele dentro do alcance do SAM ou da AA do destroyer, e esses derrubam ele em paz ou guerra; caça inimigo intercepta ele em guerra. Clique nele e depois num tile para mudar a patrulha.",
+      "satellite": "Satélite de reconhecimento caro, lançado de um silo de mísseis (nível = nível do silo) depois de 60s de preparação de lançamento. Clique na área para varrer: ele varre devagar uma área bem maior que a do drone e ninguém derruba ele, mas a imagem vem COM ATRASO (30s no nível 1, menos nos níveis maiores) e ele nunca revela submarino. Um satélite vigia uma área; lance mais para cobrir mais."
     },
     "not_enough_money": "Sem Dinheiro Suficiente",
     "special_needs_sea_port": "Precisa de porto no mar: grande demais para rios, porto de rio não constrói",
     "upgrade_amount": "x{amount}",
     "warship_shift_hint": "Mantenha pressionado Shift e arraste para selecionar múltiplas guardas costeiras de uma vez",
     "aircraft_needs_airfield": "Precisa de um aeródromo: construa um antes, a aeronave fica baseada lá",
+    "satellite_needs_silo": "Precisa de um silo de mísseis: construa um antes, o satélite lança de lá",
     "airfield_full": "Aeródromo lotado: melhore ele ou construa outro para abrir vaga"
   },
   "change_username_modal": {
@@ -1076,7 +1079,7 @@
     "unit_voluntarily_deleted": "Unidade deletada voluntariamente",
     "wants_to_renew_alliance": "{name} quer renovar sua aliança",
     "war_ally_joined": "Seu aliado {name} entrou na guerra contra {ally}.",
-    "war_declared_ally": "{name} declarou guerra ao seu aliado {ally}! Você decide se entra na guerra.",
+    "war_declared_ally": "{name} declarou guerra ao seu aliado {ally}! Os ataques liberam em {seconds}s — você decide se entra na guerra (bordas roxas marcam a guerra).",
     "war_declared_incoming": "{name} declarou guerra a você! Os ataques liberam em {seconds}s.",
     "war_declared_outgoing": "Você declarou guerra a {name}. Os ataques liberam em {seconds}s."
   },
@@ -2333,6 +2336,7 @@
   "special_commands": {
     "aa_ammo": "AA {ammo}/{max}",
     "air_level": "Nível aéreo {level} (aeródromo-casa)",
+    "drone_vision": "visão ao vivo {radius} tiles",
     "attack": "Atacar",
     "attack_birth_shield": "Alvo sob escudo de nascimento — ainda não pode atacar",
     "attack_invalid_target": "Alvo inválido ou aliado — ordem recusada",
@@ -2352,9 +2356,13 @@
     "choose_patrol": "Clique no mar onde a unidade deve patrulhar. Esc cancela.",
     "choose_patrol_air": "Clique em qualquer tile onde a aeronave deve patrulhar. Esc cancela.",
     "choose_plant_mine": "Clique na água perto do destroyer para plantar a mina ali. Esc cancela.",
+    "choose_torpedo": "Clique no alvo inimigo para lançar o torpedo (alcance {range} tiles). Sem alvo válido, nada acontece (não vira mover). Esc cancela.",
     "choose_target": "Clique no alvo inimigo para atacar. Sem alvo válido, nada acontece (não vira mover). Esc cancela.",
     "choose_target_bomber": "Clique no navio ou estrutura inimiga para atacar. Sem alvo válido, nada acontece. Esc cancela.",
     "choose_target_fighter": "Clique no avião ou bomba atômica inimigo para interceptar. Sem alvo válido, nada acontece. Esc cancela.",
+    "defensive_line_under_attack": "⚠ Linha defensiva sob ataque! ({count})",
+    "defensive_line_under_attack_hint": "Um destroyer ancorado na linha defensiva está levando dano. Clique para selecioná-lo.",
+    "anchored_radii": "Sonar {sonar} · AA {aa}",
     "defensive_line": "Linha defensiva",
     "defensive_line_hint": "Ancora o destroyer aqui: ele NÃO sai da posição, só reage a quem tentar furar a linha (AA/sonar/torpedo no lugar). Defesa coordenada: chance AA 65% contra bomba atômica e 35% contra Hydra, só na linha (+5% por destroyer vizinho, máx. 85%/60%; SAM continua confiável) e +25% de dano defensivo. Parado, vira alvo. Ordem de mover/atacar sai do modo.",
     "defensive_line_off": "Sair da linha",
@@ -2379,6 +2387,9 @@
     "plant_mine_hint": "Planta uma mina camuflada na água próxima (o destroyer navega até o ponto). 30s entre minas.",
     "rearming": "Rearmando: pronto em {seconds}s",
     "revealed": "Revelado ao inimigo por {seconds}s",
+    "torpedo": "Torpedo (T)",
+    "torpedo_hint": "Atalho T: clique no alvo inimigo e o torpedo sai direto. Alcance {range} tiles, dano {damage}, recarga {seconds}s. Sem alvo válido, nada acontece.",
+    "torpedo_no_target": "Nenhum alvo válido aqui — clique num navio ou estrutura inimiga para o torpedo (aliado não vale). Esc cancela.",
     "torpedoes_per_salvo": "Torpedos/salva {count}",
     "weapon_reloading": "Recarregando arma: pronto em {seconds}s"
   },
@@ -2845,7 +2856,9 @@
     "naval_mine": "Mina Aquática",
     "airfield": "Aeródromo",
     "fighter": "Caça",
-    "bomber": "Bombardeiro"
+    "bomber": "Bombardeiro",
+    "drone": "Drone",
+    "satellite": "Satélite"
   },
   "update_available": {
     "desktop": "Uma nova versão do OpenFront está disponível. Ela será baixada em segundo plano; recarregue pela barra de atualização assim que terminar.",

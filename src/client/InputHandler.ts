@@ -644,10 +644,19 @@ export class InputHandler {
       },
       (e: KeyboardEvent) => !e.repeat,
     );
-    this.addKeybindAndEvent(this.keybinds.attackRatioDown, () => {
-      const increment = this.userSettings.attackRatioIncrement();
-      this.eventBus.emit(new AttackRatioEvent(-increment));
-    });
+    this.addKeybindAndEvent(
+      this.keybinds.attackRatioDown,
+      () => {
+        const increment = this.userSettings.attackRatioIncrement();
+        this.eventBus.emit(new AttackRatioEvent(-increment));
+      },
+      // Pack 30/12: with a submarine/destroyer selected, KeyT is the
+      // torpedo shortcut (WarshipSelectionController arms targeting
+      // on keydown); the ratio binding yields that one key only, and
+      // only while such a unit stays selected.
+      (e: KeyboardEvent) =>
+        !(e.code === "KeyT" && this.uiState.torpedoShortcutActive),
+    );
     this.addKeybindAndEvent(this.keybinds.attackRatioUp, () => {
       const increment = this.userSettings.attackRatioIncrement();
       this.eventBus.emit(new AttackRatioEvent(increment));

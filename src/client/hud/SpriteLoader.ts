@@ -40,6 +40,9 @@ const SPRITE_CONFIG: Partial<Record<UnitType | TrainTypeSprite, string>> = {
   [UnitType.NavalMine]: navalMineSprite,
   [UnitType.Fighter]: fighterSprite,
   [UnitType.Bomber]: bomberSprite,
+  // Recon aliases until dedicated sprites exist.
+  [UnitType.Drone]: carrierPlaneSprite,
+  [UnitType.Satellite]: mirvSprite,
   [UnitType.SAMMissile]: samMissileSprite,
   [UnitType.AtomBomb]: atomBombSprite,
   [UnitType.HydrogenBomb]: hydrogenBombSprite,

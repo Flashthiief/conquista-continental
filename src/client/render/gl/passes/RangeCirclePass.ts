@@ -15,6 +15,16 @@ import { createProgram } from "../utils/GlUtils";
 import fragSrc from "../shaders/range-circle/range-circle.frag.glsl?raw";
 import vertSrc from "../shaders/range-circle/range-circle.vert.glsl?raw";
 
+/** One selection radius ring (pack 30/12, item 11): e.g. the sonar
+ *  (95) and AA (40) bubbles of a selected anchored destroyer. */
+export interface SelectionRangeCircle {
+  x: number;
+  y: number;
+  radius: number;
+  /** RGB 0–1 ring colour. */
+  color: readonly [number, number, number];
+}
+
 export class RangeCirclePass {
   private gl: WebGL2RenderingContext;
   private program: WebGLProgram;
@@ -30,6 +40,7 @@ export class RangeCirclePass {
   private radius = 0;
   private warning: RangeWarning = "none";
   private warningSince = 0;
+  private selectionCircles: readonly SelectionRangeCircle[] = [];
   private settings: RenderSettings;
 
   constructor(gl: WebGL2RenderingContext, settings: RenderSettings) {
@@ -74,13 +85,35 @@ export class RangeCirclePass {
     }
   }
 
+  /** Selection radius rings, independent of the build ghost circle.
+   *  Pass [] to clear (deselect / not anchored). */
+  setSelectionCircles(circles: readonly SelectionRangeCircle[]): void {
+    this.selectionCircles = circles;
+  }
+
   draw(cameraMatrix: Float32Array): void {
-    if (this.radius <= 0) return;
+    if (this.radius <= 0 && this.selectionCircles.length === 0) return;
 
     const gl = this.gl;
     gl.useProgram(this.program);
     gl.uniformMatrix3fv(this.uCamera, false, cameraMatrix);
     gl.bindVertexArray(this.vao);
+
+    // Selection rings first (sonar under AA: caller orders widest
+    // first), then the build ghost circle on top as before.
+    for (const circle of this.selectionCircles) {
+      if (circle.radius <= 0) continue;
+      gl.uniform2f(this.uCenter, circle.x, circle.y);
+      gl.uniform1f(this.uRadius, circle.radius);
+      gl.uniform3f(
+        this.uColor,
+        circle.color[0],
+        circle.color[1],
+        circle.color[2],
+      );
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
+    if (this.radius <= 0) return;
 
     gl.uniform2f(this.uCenter, this.centerX, this.centerY);
     gl.uniform1f(this.uRadius, this.radius);

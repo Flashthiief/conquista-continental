@@ -43,8 +43,8 @@ describe("specials price table (29/12)", () => {
     expect(cost(UnitType.Submarine, 10)).toBe(6_000_000n);
     expect(cost(UnitType.AircraftCarrier, 1)).toBe(15_000_000n);
     expect(cost(UnitType.AircraftCarrier, 10)).toBe(20_000_000n);
-    expect(cost(UnitType.Fighter, 10)).toBe(2_400_000n);
-    expect(cost(UnitType.Bomber, 10)).toBe(8_000_000n);
+    expect(cost(UnitType.Fighter, 10)).toBe(600_000n); // fixed price (pack 30/12, item 8)
+    expect(cost(UnitType.Bomber, 10)).toBe(2_000_000n); // fixed price (pack 30/12, item 8)
     expect(cost(UnitType.NavalMine, 10)).toBe(450_000n);
     expect(cost(UnitType.Port, 10)).toBe(1_200_000n);
   });

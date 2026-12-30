@@ -218,6 +218,14 @@ export interface UnitParamsMap {
   [UnitType.Bomber]: {
     patrolTile: TileRef;
   };
+
+  [UnitType.Drone]: {
+    patrolTile: TileRef;
+  };
+
+  [UnitType.Satellite]: {
+    patrolTile: TileRef;
+  };
 }
 
 // Type helper to get params type for a specific unit type

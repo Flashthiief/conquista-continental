@@ -40,6 +40,10 @@ import { PlantMineExecutionSnapshot } from "../execution/PlantMineExecution";
 import { PlayerExecutionSnapshot } from "../execution/PlayerExecution";
 import { PortExecutionSnapshot } from "../execution/PortExecution";
 import { QuickChatExecutionSnapshot } from "../execution/QuickChatExecution";
+import {
+  DroneExecutionSnapshot,
+  SatelliteExecutionSnapshot,
+} from "../execution/ReconExecution";
 import { RecomputeRailClusterExecutionSnapshot } from "../execution/RecomputeRailClusterExecution";
 import { RetreatExecutionSnapshot } from "../execution/RetreatExecution";
 import { SAMLauncherExecutionSnapshot } from "../execution/SAMLauncherExecution";
@@ -124,6 +128,8 @@ export const EXECUTION_SNAPSHOT_TYPES = [
   FighterExecutionSnapshot,
   BomberExecutionSnapshot,
   EscortToggleExecutionSnapshot,
+  DroneExecutionSnapshot,
+  SatelliteExecutionSnapshot,
   SpawnExecutionSnapshot,
   SpawnTimerExecutionSnapshot,
   TargetPlayerExecutionSnapshot,

@@ -88,9 +88,9 @@ describe("air force: build rules, capacity and level", () => {
     expect(cost(UnitType.Airfield)).toBe(200_000n);
     expect(cost(UnitType.Airfield, 10)).toBe(3_200_000n);
     expect(cost(UnitType.Fighter)).toBe(600_000n);
-    expect(cost(UnitType.Fighter, 10)).toBe(2_400_000n);
+    expect(cost(UnitType.Fighter, 10)).toBe(600_000n); // fixed price (pack 30/12, item 8)
     expect(cost(UnitType.Bomber)).toBe(2_000_000n);
-    expect(cost(UnitType.Bomber, 10)).toBe(8_000_000n);
+    expect(cost(UnitType.Bomber, 10)).toBe(2_000_000n); // fixed price (pack 30/12, item 8)
   });
 
   test("no airfield = cannot build aircraft; capacity min(level,3) gates the next", () => {

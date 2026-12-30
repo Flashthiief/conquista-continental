@@ -206,3 +206,36 @@ export function homeAirfield(mg: Game, unit: Unit): Unit | undefined {
   }
   return home;
 }
+
+/**
+ * Fighter home-territory advantage (pack 30/12, item 9): over its
+ * OWN territory a fighter deals +50% and takes -50%; outside it
+ * is even (50/50). Ally territory does not count — only the
+ * fighter owner's own tiles.
+ */
+export function fighterOverHomeTerritory(mg: Game, fighter: Unit): boolean {
+  return (
+    fighter.type() === UnitType.Fighter &&
+    mg.owner(fighter.tile()) === fighter.owner()
+  );
+}
+
+export function fighterDamageDealt(
+  mg: Game,
+  fighter: Unit,
+  points: number,
+): number {
+  return fighterOverHomeTerritory(mg, fighter)
+    ? Math.round(points * mg.config().fighterHomeDamageMultiplier())
+    : points;
+}
+
+export function fighterDamageTaken(
+  mg: Game,
+  fighter: Unit,
+  points: number,
+): number {
+  return fighterOverHomeTerritory(mg, fighter)
+    ? Math.round(points * mg.config().fighterHomeDefenseMultiplier())
+    : points;
+}

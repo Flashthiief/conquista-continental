@@ -42,7 +42,9 @@ import { DefenseCoveragePass } from "./passes/DefenseCoveragePass";
 import { DefensiveLinePass } from "./passes/DefensiveLinePass";
 import { FalloutBloomPass } from "./passes/FalloutBloomPass";
 import { FalloutLightPass } from "./passes/FalloutLightPass";
+import { FogPass } from "./passes/FogPass";
 import { FxPass } from "./passes/fx-pass";
+import { VisionTracker } from "./passes/VisionState";
 import { LightmapPass } from "./passes/LightmapPass";
 import { MapLayerPass } from "./passes/MapLayerPass";
 import { MoveIndicatorPass } from "./passes/MoveIndicatorPass";
@@ -52,7 +54,10 @@ import { NukeTelegraphPass } from "./passes/NukeTelegraphPass";
 import { NukeTrajectoryPass } from "./passes/NukeTrajectoryPass";
 import { PointLightPass } from "./passes/PointLightPass";
 import { RailroadPass } from "./passes/RailroadPass";
-import { RangeCirclePass } from "./passes/RangeCirclePass";
+import {
+  RangeCirclePass,
+  type SelectionRangeCircle,
+} from "./passes/RangeCirclePass";
 import { SAMRadiusPass } from "./passes/SamRadiusPass";
 import { SelectionBoxPass } from "./passes/SelectionBoxPass";
 import { SkinAtlasArray } from "./passes/SkinAtlasArray";
@@ -165,6 +170,11 @@ export class GPURenderer {
   private coordinateGridPass: CoordinateGridPass;
   private spawnOverlayPass: SpawnOverlayPass;
   private smallPlayerGlowPass: SmallPlayerGlowPass;
+  private fogPass: FogPass;
+  private visionTracker: VisionTracker;
+  private fogConfigEnabled = false;
+  private friendlyOwners = new Set<number>();
+  private lastVisionTick = -100;
   private inSpawnPhase = false;
 
   // Map-layer passes keyed by layer id, drawn between terrain and territory.
@@ -613,6 +623,15 @@ export class GPURenderer {
     this.defensiveLinePass = new DefensiveLinePass(gl, this.mapW);
     this.barPass = new BarPass(gl, header, this.settings, config);
     this.worldTextPass = new WorldTextPass(gl, this.settings, config);
+    // Fog of war (fatia FOG/DRONE/SATÉLITE): vision tracker +
+    // darkening pass, active only in strong-diplomacy games for a
+    // real local player outside the spawn phase.
+    this.fogConfigEnabled = config.fogOfWar();
+    this.visionTracker = new VisionTracker(mapW, mapH);
+    this.visionTracker.setEnabled(this.fogConfigEnabled);
+    this.fogPass = new FogPass(gl, mapW, mapH, this.res.tileTex, this.visionTracker);
+    this.unitPass.setVisionTracker(this.visionTracker);
+    this.barPass.setVisionTracker(this.visionTracker);
     this.worldTextPass.setMapWidth(this.mapW);
     this.selectionBoxPass = new SelectionBoxPass(gl);
     this.moveIndicatorPass = new MoveIndicatorPass(gl, this.settings);
@@ -720,6 +739,9 @@ export class GPURenderer {
   ): void {
     this.territoryPass.setLiveRef(tileState);
     this.trailPass.setLiveRef(trailState);
+    this.visionTracker.setTileOwnerLookup(
+      (pos) => (tileState[pos] ?? 0) & 0xfff,
+    );
   }
 
   uploadLiveDelta(
@@ -727,6 +749,9 @@ export class GPURenderer {
     changedTiles: readonly number[],
   ): void {
     this.territoryPass.applyLiveDelta(tileState, changedTiles);
+    this.visionTracker.setTileOwnerLookup(
+      (pos) => (tileState[pos] ?? 0) & 0xfff,
+    );
   }
 
   /** Drain all territory drip buckets to the GPU immediately. */
@@ -942,6 +967,15 @@ export class GPURenderer {
 
   updateUnits(units: Map<number, UnitState>, gameTick: number): void {
     this.lastUnits = units;
+    if (
+      this.visionTracker.isEnabled() &&
+      (gameTick - this.lastVisionTick >= 2 || gameTick < this.lastVisionTick)
+    ) {
+      this.lastVisionTick = gameTick;
+      this.visionTracker.update(units, gameTick);
+      this.fogPass.markVisionDirty();
+      this.fogPass.updateMarkers(this.visionTracker.markers(gameTick));
+    }
     this.frameTick++;
     this.unitPass.setFrameTick(this.frameTick);
     this.unitPass.updateUnits(units, gameTick);
@@ -975,6 +1009,9 @@ export class GPURenderer {
       this.unitPass.setAllies(friendly);
       this.barPass.setAllies(friendly);
       this.combatFxPass.setAllies(friendly);
+      this.friendlyOwners = friendly;
+      this.visionTracker.setFriendlyOwners(friendly);
+      this.fogPass.setFriendlyOwners(this.localPlayerID, friendly);
     }
   }
 
@@ -1123,6 +1160,8 @@ export class GPURenderer {
   updateSpawnOverlay(inSpawnPhase: boolean, centers: SpawnCenter[]): void {
     this.inSpawnPhase = inSpawnPhase;
     this.spawnOverlayPass.update(centers);
+    // No fog while choosing a spawn: the player must see the map.
+    this.visionTracker.setEnabled(this.fogConfigEnabled && !inSpawnPhase);
   }
 
   updateSmallPlayerGlow(set: Uint8Array | null): void {
@@ -1163,6 +1202,8 @@ export class GPURenderer {
     this.affiliationPalette.setLocalPlayer(id);
     this.unitPass.setLocalPlayer(id);
     this.barPass.setLocalPlayer(id);
+    this.visionTracker.setLocalPlayer(id);
+    this.fogPass.setFriendlyOwners(id, this.friendlyOwners);
     this.combatFxPass.setLocalPlayer(id);
     this.railroadPass.setLocalPlayer(id);
   }
@@ -1200,6 +1241,13 @@ export class GPURenderer {
   // ---------------------------------------------------------------------------
   // Selection box (warship selection)
   // ---------------------------------------------------------------------------
+
+  /** Sonar/AA radius rings of the selected anchored destroyer
+   *  (pack 30/12); [] clears. Re-asserted per tick by the selection
+   *  controller, so a GL context restore heals on the next tick. */
+  setSelectionRangeCircles(circles: readonly SelectionRangeCircle[]): void {
+    this.rangeCirclePass.setSelectionCircles(circles);
+  }
 
   setSelectedUnits(unitIds: readonly number[]): void {
     // Copy in (callers may mutate their array).
@@ -1432,6 +1480,12 @@ export class GPURenderer {
     this.worldTextPass.tick(zoom, textBounds);
     this.worldTextPass.draw(cam, zoom);
 
+    // Fog of war darkens everything outside vision (names and
+    // structures become silhouettes; enemy units were already
+    // hidden CPU-side). Alt-view (space) skips the darkening so
+    // the affiliation read stays usable — unit hiding still holds.
+    if (!this.altView) this.fogPass.draw(cam);
+
     // The betrayal badge is a safety warning, so it sits above everything,
     // including structures, names and world text.
     this.crosshairPass.drawBetrayalBadge(cam);
@@ -1545,6 +1599,7 @@ export class GPURenderer {
     this.structurePass.dispose();
     this.structureLevelPass.dispose();
     this.unitPass.dispose();
+    this.fogPass.dispose();
     this.namePass.dispose();
     this.fxPass.dispose();
     this.combatFxPass.dispose();

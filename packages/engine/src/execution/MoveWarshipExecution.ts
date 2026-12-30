@@ -61,10 +61,17 @@ export class MoveWarshipExecution implements Execution {
         continue;
       }
       if (AirLevelAircraft.has(warship.type())) {
-        // Aircraft patrol anywhere: the tile is the new patrol centre.
+        // Aircraft patrol anywhere: the tile is the new patrol
+        // centre. For a bomber, a move order onto LAND is a
+        // front-strike order (pack 30/12, item 10): suppress the
+        // advance there. Onto water it is a plain move (clears
+        // any strike order).
+        const bomberFrontStrike =
+          warship.type() === UnitType.Bomber && mg.isLand(this.position);
         warship.updateWarshipState({
           patrolTile: this.position,
-          orderedMoveTile: this.position,
+          orderedMoveTile: bomberFrontStrike ? undefined : this.position,
+          orderedStrikeTile: bomberFrontStrike ? this.position : undefined,
           orderedTargetId: undefined,
           orderedAttackBlock: undefined,
           orderedPlantTile: undefined,

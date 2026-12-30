@@ -36,14 +36,14 @@ describe("Warship", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
-  test("Warship heals only if player has port", async () => {
+  test("Warship does not heal passively while patrolling near a port (pack 30/12)", async () => {
     const maxHealth = game.config().unitInfo(UnitType.Warship).maxHealth;
     if (typeof maxHealth !== "number") {
       expect(typeof maxHealth).toBe("number");
       throw new Error("unreachable");
     }
 
-    const port = player1.buildUnit(UnitType.Port, game.ref(coastX, 10), {});
+    player1.buildUnit(UnitType.Port, game.ref(coastX, 10), {});
     const warship = player1.buildUnit(
       UnitType.Warship,
       game.ref(coastX + 1, 10),
@@ -52,19 +52,14 @@ describe("Warship", () => {
       },
     );
     game.addExecution(new WarshipExecution(warship));
-
     game.executeNextTick();
 
-    expect(warship.health()).toBe(maxHealth);
+    // Repair is stopped at a port under 30% HP (itens 3/4): light
+    // damage on patrol no longer trickle-heals near a port.
     warship.modifyHealth(-10);
+    game.executeNextTick();
     expect(warship.health()).toBe(maxHealth - 10);
-    game.executeNextTick();
-    expect(warship.health()).toBe(maxHealth - 9);
-
-    port.delete();
-
-    game.executeNextTick();
-    expect(warship.health()).toBe(maxHealth - 9);
+    expect(warship.warshipState().state).toBe("patrolling");
   });
 
   test("Warship does not heal while its owner is doomed (Doomsday Clock)", async () => {
@@ -83,30 +78,27 @@ describe("Warship", () => {
       },
     );
     game.addExecution(new WarshipExecution(warship));
-    // inDoomsdayClock() requires isAlive() (owns >=1 tile); a flagged player
-    // always does, so give this one a tile to mirror a real game.
     player1.conquer(game.ref(coastX, 10));
     game.executeNextTick();
 
-    // Damaged next to a port, it heals normally (+1 passive heal per tick).
-    warship.modifyHealth(-10);
-    expect(warship.health()).toBe(maxHealth - 10);
-    game.executeNextTick();
-    expect(warship.health()).toBe(maxHealth - 9);
+    // Crippled under 30%: docks and repairs slowly at own port.
+    warship.modifyHealth(-(maxHealth - 200));
+    executeTicks(game, 5);
+    expect(warship.warshipState().state).toBe("docked");
+    const healing = warship.health();
+    expect(healing).toBeGreaterThan(200);
 
-    // Once the owner is flagged by the clock, healing is suppressed even next to
-    // a port, so the decay in DoomsdayClockExecution can actually sink the fleet.
+    // Doomed: repair stops and the ship returns to patrol, so the
+    // clock decay can actually sink the fleet.
     player1.enterDoomsdayClock();
     game.executeNextTick();
-    expect(warship.health()).toBe(maxHealth - 9); // no heal while doomed
-
-    // Climbing back above the bar clears the mark and healing resumes.
-    player1.clearDoomsdayClock();
+    expect(warship.warshipState().state).toBe("patrolling");
+    const doomedHealth = warship.health();
     game.executeNextTick();
-    expect(warship.health()).toBe(maxHealth - 8);
+    expect(warship.health()).toBe(doomedHealth);
   });
 
-  // A crippled warship normally retreats to a port to heal (threshold 75%).
+  // A crippled warship retreats to a port to heal (pack 30/12: under 30%).
   function crippledWarshipWithPort(): Unit {
     const maxHealth = game.config().unitInfo(UnitType.Warship).maxHealth;
     if (typeof maxHealth !== "number") {
@@ -121,7 +113,7 @@ describe("Warship", () => {
     game.addExecution(new WarshipExecution(warship));
     player1.conquer(game.ref(coastX, 10)); // owns a tile -> isAlive() for the clock
     game.executeNextTick();
-    // Drop to ~5%, well below the 75% retreat threshold.
+    // Drop to ~5%, well below the 30% repair threshold.
     const low = Math.max(1, Math.floor(maxHealth * 0.05));
     warship.modifyHealth(low - warship.health());
     expect(warship.warshipState().state).toBe("patrolling");

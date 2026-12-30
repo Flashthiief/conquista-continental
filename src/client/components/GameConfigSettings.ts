@@ -124,6 +124,8 @@ const unitOptions: { type: UnitType; translationKey: string }[] = [
   { type: UnitType.Airfield, translationKey: "unit_type.airfield" },
   { type: UnitType.Fighter, translationKey: "unit_type.fighter" },
   { type: UnitType.Bomber, translationKey: "unit_type.bomber" },
+  { type: UnitType.Drone, translationKey: "unit_type.drone" },
+  { type: UnitType.Satellite, translationKey: "unit_type.satellite" },
   { type: UnitType.TransportShip, translationKey: "unit_type.boat" },
   { type: UnitType.MissileSilo, translationKey: "unit_type.missile_silo" },
   { type: UnitType.SAMLauncher, translationKey: "unit_type.sam_launcher" },

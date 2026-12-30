@@ -9,6 +9,7 @@ import { renderNumber } from "@openfront/engine-lib/Format";
 import { assetUrl } from "@openfront/shared/AssetUrls";
 import { EventBus } from "@openfront/shared/EventBus";
 import { Controller } from "../Controller";
+import { renderPackVersionBadge } from "../GameVersion";
 import {
   CloseViewEvent,
   ContextMenuEvent,
@@ -37,12 +38,14 @@ import { GameView, UnitView } from "../view";
 import {
   attackOrderStatus,
   buildPlaneButtonState,
+  defensiveLineUnderAttack,
   destroyerNukeButtonState,
   directSpecialTargetRadius,
   destroyerNukeTargetCheck,
   findSpecialTarget,
   isLandAircraft,
   isSpecialCommandUnit,
+  isTorpedoUnit,
   plantMineButtonState,
   resolveSpecialClick,
   specialTargetRadius,
@@ -63,6 +66,18 @@ const SELECTABLE_UNIT_TYPES: readonly UnitType[] = [
   UnitType.Fighter,
   UnitType.Bomber,
 ];
+
+/** Typing in chat/a form must never arm the torpedo shortcut. */
+function isTextEntryTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || typeof el.tagName !== "string") return false;
+  return (
+    el.tagName === "INPUT" ||
+    el.tagName === "TEXTAREA" ||
+    el.tagName === "SELECT" ||
+    el.isContentEditable === true
+  );
+}
 
 /**
  * Controller for warship selection state + click handling.
@@ -92,6 +107,16 @@ export class WarshipSelectionController implements Controller {
   private commandMode: SpecialCommandMode | null = null;
   private commandBarEl: HTMLDivElement | null = null;
   private commandBarSignature = "";
+  // Defensive-line under-attack alert (pack 30/12, item 11): a
+  // top-centre button shown even with nothing selected; clicking it
+  // selects the anchored destroyer that is taking damage.
+  private lineAlertEl: HTMLButtonElement | null = null;
+  private lineAlertSignature = "";
+  private lineAlertUnitId: number | null = null;
+  // Sonar/AA rings currently pushed to the renderer (signature so
+  // tick() only re-pushes when they actually change — and heals a
+  // GL context restore, which drops the renderer's copy).
+  private selectionCirclesSignature = "";
   // Destroyer atomic launch (29/12): refusal reason shown in the
   // hint line while aim mode stays armed, the locally confirmed
   // cooldown per destroyer (until nukeLaunchReadyTick is packed
@@ -118,6 +143,12 @@ export class WarshipSelectionController implements Controller {
 
   tick() {
     this.confirmPendingNukeLaunch();
+    // Pack version on screen during the match (item 11) + the
+    // defensive-line alert + anchored sonar/AA rings. All three are
+    // signature-guarded DOM/GL writes, cheap at tick rate.
+    if (typeof document !== "undefined") renderPackVersionBadge();
+    this.updateLineAlert();
+    this.syncSelectionCircles();
     // Prune any destroyed warships from the multi-selection so callers
     // (move-warship intent) don't try to act on dead units. The WebGL
     // SelectionBoxPass also drops them automatically.
@@ -160,6 +191,28 @@ export class WarshipSelectionController implements Controller {
     if (typeof document !== "undefined") {
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") this.setCommandMode(null);
+        // Pack 30/12, item 1: T with a submarine/destroyer selected
+        // arms torpedo targeting; the next click on an enemy target
+        // launches the torpedo order directly (same special_attack
+        // intent as Atacar, named for the weapon). T again disarms.
+        // InputHandler yields KeyT's attack-ratio binding while
+        // uiState.torpedoShortcutActive is set.
+        if (
+          e.code === "KeyT" &&
+          !e.repeat &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          this.selectedUnit !== null &&
+          this.selectedUnit.isActive() &&
+          isTorpedoUnit(this.selectedUnit.type()) &&
+          !isTextEntryTarget(e.target)
+        ) {
+          e.preventDefault();
+          this.setCommandMode(
+            this.commandMode === "torpedo" ? null : "torpedo",
+          );
+        }
       });
     }
   }
@@ -260,7 +313,8 @@ export class WarshipSelectionController implements Controller {
     // an attack order (29/12 noite: move clicks near an enemy
     // coast silently became attacks on a city/port up to 100
     // tiles away at minimum zoom, and the ship "não respondia").
-    const armed = this.commandMode === "attack";
+    const armed =
+      this.commandMode === "attack" || this.commandMode === "torpedo";
     return findSpecialTarget(
       this.game,
       myPlayer,
@@ -335,9 +389,11 @@ export class WarshipSelectionController implements Controller {
         return;
       }
       if (outcome === "keep-mode") {
-        if (this.commandMode === "attack") {
+        if (this.commandMode === "attack" || this.commandMode === "torpedo") {
           this.attackRefusal = translateText(
-            "special_commands.attack_no_target",
+            this.commandMode === "torpedo"
+              ? "special_commands.torpedo_no_target"
+              : "special_commands.attack_no_target",
           );
           this.commandBarSignature = "";
           this.updateCommandBar();
@@ -543,7 +599,10 @@ export class WarshipSelectionController implements Controller {
 
     if (!event.isSelected) {
       this.view.setSelectedUnits([]);
-      if (this.uiState) this.uiState.selectedSpecialUnitId = null;
+      if (this.uiState) {
+        this.uiState.selectedSpecialUnitId = null;
+        this.uiState.torpedoShortcutActive = false;
+      }
       this.updateCommandBar();
       return;
     }
@@ -560,6 +619,8 @@ export class WarshipSelectionController implements Controller {
         this.selectedUnit && isSpecialCommandUnit(this.selectedUnit.type())
           ? this.selectedUnit.id()
           : null;
+      this.uiState.torpedoShortcutActive =
+        this.selectedUnit !== null && isTorpedoUnit(this.selectedUnit.type());
     }
     this.updateCommandBar();
   }
@@ -662,6 +723,105 @@ export class WarshipSelectionController implements Controller {
   }
 
   /**
+   * Defensive line under attack (pack 30/12, item 11): scan own
+   * anchored destroyers for a recent damage stamp and show a
+   * top-centre alert even with nothing selected — the line is a
+   * station the player is not watching, so silence reads as safety.
+   * Clicking the alert selects the first hull under fire. The scan
+   * is over own destroyers only (a handful), once per tick.
+   */
+  private updateLineAlert() {
+    if (typeof document === "undefined") return;
+    const myPlayer = this.game.myPlayer();
+    const tick = this.game.ticks();
+    const underFire = myPlayer
+      ? this.game
+          .units(UnitType.Destroyer)
+          .filter(
+            (u) =>
+              u.isActive() &&
+              u.owner() === myPlayer &&
+              defensiveLineUnderAttack(u.warshipStateOrUndefined(), tick),
+          )
+      : [];
+    const signature = underFire.map((u) => u.id()).join(",");
+    if (signature === this.lineAlertSignature) return;
+    this.lineAlertSignature = signature;
+    this.lineAlertUnitId = underFire[0]?.id() ?? null;
+    if (underFire.length === 0) {
+      if (this.lineAlertEl) this.lineAlertEl.style.display = "none";
+      return;
+    }
+    if (this.lineAlertEl === null) {
+      const el = document.createElement("button");
+      el.id = "defensive-line-alert";
+      el.style.cssText =
+        "position:fixed;left:50%;transform:translateX(-50%);top:64px;z-index:41;" +
+        "pointer-events:auto;cursor:pointer;padding:5px 12px;border-radius:8px;" +
+        "border:1px solid #f87171;background:rgba(127,29,29,.94);color:#fff;" +
+        "font-size:12px;font-weight:700;white-space:nowrap;font-family:inherit";
+      el.addEventListener("pointerdown", (e) => e.stopPropagation());
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const unit =
+          this.lineAlertUnitId !== null
+            ? this.game.unit(this.lineAlertUnitId)
+            : undefined;
+        if (unit?.isActive()) {
+          this.eventBus.emit(new UnitSelectionEvent(unit, true));
+        }
+      });
+      document.body.appendChild(el);
+      this.lineAlertEl = el;
+    }
+    this.lineAlertEl.style.display = "block";
+    this.lineAlertEl.title = translateText(
+      "special_commands.defensive_line_under_attack_hint",
+    );
+    this.lineAlertEl.textContent = translateText(
+      "special_commands.defensive_line_under_attack",
+      { count: underFire.length },
+    );
+  }
+
+  /**
+   * Sonar (95) + AA (40) radius rings around the selected anchored
+   * destroyer (pack 30/12, item 11): the player sees exactly what
+   * the station covers. Cleared for any other selection. Radii come
+   * from config, never hard-coded here.
+   */
+  private syncSelectionCircles() {
+    const unit = this.selectedUnit;
+    const anchored =
+      unit !== null &&
+      unit.isActive() &&
+      unit.type() === UnitType.Destroyer &&
+      unit.warshipStateOrUndefined()?.defensiveLineAnchor !== undefined;
+    const config = this.game.config();
+    const signature = anchored
+      ? `${unit.id()}|${unit.tile()}|${config.destroyerSonarRange()}|${config.destroyerAaRange()}`
+      : "";
+    if (signature === this.selectionCirclesSignature) return;
+    this.selectionCirclesSignature = signature;
+    if (!anchored) {
+      this.view.setSelectionRangeCircles([]);
+      return;
+    }
+    const x = this.game.x(unit.tile());
+    const y = this.game.y(unit.tile());
+    this.view.setSelectionRangeCircles([
+      // Widest first: sonar (cyan) under the AA bubble (amber).
+      {
+        x,
+        y,
+        radius: config.destroyerSonarRange(),
+        color: [0.25, 0.85, 1],
+      },
+      { x, y, radius: config.destroyerAaRange(), color: [1, 0.72, 0.25] },
+    ]);
+  }
+
+  /**
    * On-screen command bar for a selected special unit: the sword button
    * (Atacar alvo) arms target mode with a visible instruction, Mover /
    * Patrulhar arm a water click. This replaces the radial menu's centre
@@ -682,9 +842,13 @@ export class WarshipSelectionController implements Controller {
     if (this.commandBarEl === null) {
       const el = document.createElement("div");
       el.id = "special-unit-commands";
+      // ONE compact line (pack 30/12, item 11): name, buttons, status
+      // and hint all ride the same row; on a narrow window the row
+      // scrolls sideways instead of wrapping tall over the map.
       el.style.cssText =
-        "position:fixed;left:50%;transform:translateX(-50%);bottom:150px;max-width:96vw;" +
-        "z-index:40;display:flex;flex-direction:column;align-items:center;gap:4px;" +
+        "position:fixed;left:50%;transform:translateX(-50%);bottom:150px;max-width:98vw;" +
+        "z-index:40;display:flex;flex-direction:row;align-items:center;gap:4px;" +
+        "flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;" +
         "pointer-events:none;font-family:inherit";
       // A press on the bar must not start a map drag/click underneath.
       el.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -763,7 +927,9 @@ export class WarshipSelectionController implements Controller {
             ? "unit_type.fighter"
             : unit.type() === UnitType.Bomber
               ? "unit_type.bomber"
-              : "unit_type.aircraft_carrier";
+              : unit.type() === UnitType.Drone
+                ? "unit_type.drone"
+                : "unit_type.aircraft_carrier";
     const aircraft = isLandAircraft(unit.type());
     const button = (
       mode:
@@ -780,7 +946,7 @@ export class WarshipSelectionController implements Controller {
       (opts.title ? ` title="${opts.title}"` : "") +
       ` style="pointer-events:auto;cursor:${opts.disabled ? "not-allowed" : "pointer"};` +
       `opacity:${opts.disabled ? ".55" : "1"};` +
-      `display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:6px;white-space:nowrap;line-height:1.15;` +
+      `display:inline-flex;align-items:center;gap:3px;padding:3px 6px;border-radius:6px;white-space:nowrap;line-height:1.15;flex:none;` +
       `border:1px solid ${this.commandMode === mode ? "#f87171" : "rgba(255,255,255,.35)"};` +
       `background:${this.commandMode === mode ? "rgba(127,29,29,.95)" : "rgba(10,22,38,.94)"};` +
       `color:#fff;font-size:12px;font-weight:600">` +
@@ -869,6 +1035,16 @@ export class WarshipSelectionController implements Controller {
         }),
       );
     }
+    // Anchored in the defensive line: name the two radii the rings
+    // on the map are showing (sonar 95 / AA 40, from config).
+    if (isDestroyer && state?.defensiveLineAnchor !== undefined) {
+      statusParts.push(
+        translateText("special_commands.anchored_radii", {
+          sonar: this.game.config().destroyerSonarRange(),
+          aa: this.game.config().destroyerAaRange(),
+        }),
+      );
+    }
     // Aircraft damage at the current base level (29/12f): smooth
     // per-level curve, shown so upgrading the base reads as power.
     if (unit.type() === UnitType.Fighter) {
@@ -887,6 +1063,13 @@ export class WarshipSelectionController implements Controller {
       statusParts.push(
         translateText("special_commands.plane_damage", {
           damage: this.game.config().carrierPlaneDamage(status.navalLevel),
+        }),
+      );
+    }
+    if (unit.type() === UnitType.Drone) {
+      statusParts.push(
+        translateText("special_commands.drone_vision", {
+          radius: this.game.config().droneVisionRadius(status.airLevel ?? 1),
         }),
       );
     }
@@ -912,6 +1095,34 @@ export class WarshipSelectionController implements Controller {
         }),
       );
     }
+    // Torpedo button (pack 30/12, item 1): for sub/destroyer it
+    // REPLACES the generic Atacar — same special_attack order, named
+    // for the weapon, with the T shortcut on the label and the
+    // range/damage/reload numbers in the tooltip (one-line bar:
+    // secondary numbers live in tooltips, not in the row).
+    const torpedoButton = !isTorpedoUnit(unit.type())
+      ? ""
+      : button(
+          "torpedo",
+          translateText("special_commands.torpedo"),
+          assetUrl("images/SwordIconWhite.svg"),
+          {
+            title: translateText("special_commands.torpedo_hint", {
+              range:
+                unit.type() === UnitType.Submarine
+                  ? this.game.config().submarineTorpedoRange()
+                  : this.game.config().destroyerTorpedoRange(),
+              damage:
+                unit.type() === UnitType.Submarine
+                  ? this.game.config().submarineTorpedoDamage()
+                  : this.game.config().destroyerTorpedoDamage(),
+              seconds:
+                (unit.type() === UnitType.Submarine
+                  ? this.game.config().submarineTorpedoCooldown()
+                  : this.game.config().destroyerTorpedoCooldown()) / 10,
+            }),
+          },
+        );
     const plantButton =
       plant === null
         ? ""
@@ -1011,46 +1222,61 @@ export class WarshipSelectionController implements Controller {
     const hint =
       this.nukeRefusal ??
       this.attackRefusal ??
-      (this.commandMode === "attack"
-        ? translateText(
-            aircraft
-              ? unit.type() === UnitType.Fighter
-                ? "special_commands.choose_target_fighter"
-                : "special_commands.choose_target_bomber"
-              : "special_commands.choose_target",
-          )
-        : this.commandMode === "move"
+      (this.commandMode === "torpedo"
+        ? translateText("special_commands.choose_torpedo", {
+            range:
+              unit.type() === UnitType.Submarine
+                ? this.game.config().submarineTorpedoRange()
+                : this.game.config().destroyerTorpedoRange(),
+          })
+        : this.commandMode === "attack"
           ? translateText(
               aircraft
-                ? "special_commands.choose_move_air"
-                : "special_commands.choose_move",
+                ? unit.type() === UnitType.Fighter
+                  ? "special_commands.choose_target_fighter"
+                  : "special_commands.choose_target_bomber"
+                : "special_commands.choose_target",
             )
-          : this.commandMode === "patrol"
+          : this.commandMode === "move"
             ? translateText(
                 aircraft
-                  ? "special_commands.choose_patrol_air"
-                  : "special_commands.choose_patrol",
+                  ? "special_commands.choose_move_air"
+                  : "special_commands.choose_move",
               )
-            : this.commandMode === "plant_mine"
-              ? translateText("special_commands.choose_plant_mine")
-              : this.commandMode === "destroyer_nuke" && nuke !== null
-                ? translateText("special_commands.choose_destroyer_nuke", {
-                    range: nuke.range,
-                    cost: renderNumber(nuke.cost),
-                  })
-                : "");
+            : this.commandMode === "patrol"
+              ? translateText(
+                  aircraft
+                    ? "special_commands.choose_patrol_air"
+                    : "special_commands.choose_patrol",
+                )
+              : this.commandMode === "plant_mine"
+                ? translateText("special_commands.choose_plant_mine")
+                : this.commandMode === "destroyer_nuke" && nuke !== null
+                  ? translateText("special_commands.choose_destroyer_nuke", {
+                      range: nuke.range,
+                      cost: renderNumber(nuke.cost),
+                    })
+                  : "");
+    // ONE compact line (pack 30/12, item 11): name + buttons + status
+    // chip + hint chip in a single nowrap row. The status chip
+    // truncates with the full text in its title; the hint rides the
+    // same row instead of stacking a second banner over the map.
+    const statusText = statusParts.join(" · ");
     el.innerHTML =
-      `<div style="display:flex;flex-direction:column;align-items:center;gap:4px;` +
-      `padding:5px 7px;border-radius:8px;background:rgba(10,22,38,.88);max-width:96vw;` +
+      `<div style="display:flex;flex-direction:row;align-items:center;gap:4px;flex-wrap:nowrap;` +
+      `padding:4px 6px;border-radius:8px;background:rgba(10,22,38,.88);max-width:98vw;` +
       `border:1px solid rgba(255,255,255,.18)">` +
-      `<div style="display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:4px">` +
-      `<span style="color:#fff;font-size:12px;font-weight:700;padding:0 2px;white-space:nowrap">` +
+      `<span style="color:#fff;font-size:12px;font-weight:700;padding:0 2px;white-space:nowrap;flex:none">` +
       `${translateText(nameKey)}</span>` +
-      button(
-        "attack",
-        translateText("special_commands.attack"),
-        assetUrl("images/SwordIconWhite.svg"),
-      ) +
+      // Drone has no weapon: no attack button, move/patrol only.
+      (unit.type() === UnitType.Drone
+        ? ""
+        : torpedoButton ||
+          button(
+            "attack",
+            translateText("special_commands.attack"),
+            assetUrl("images/SwordIconWhite.svg"),
+          )) +
       button("move", translateText("special_commands.move"), "") +
       button("patrol", translateText("special_commands.patrol"), "") +
       plantButton +
@@ -1061,14 +1287,18 @@ export class WarshipSelectionController implements Controller {
       (this.commandMode !== null
         ? button("cancel", translateText("special_commands.cancel"), "")
         : "") +
-      `</div>` +
-      `<div style="color:rgba(255,255,255,.75);font-size:11px;font-weight:600;white-space:nowrap">` +
-      `${statusParts.join(" · ")}</div>` +
-      `</div>` +
+      // Hint before status: on a narrow window the armed-mode
+      // instruction must stay on screen; the status chip is the one
+      // that truncates/scrolls away.
       (hint
-        ? `<div style="pointer-events:none;padding:5px 12px;border-radius:8px;` +
-          `background:rgba(127,29,29,.92);color:#fff;font-size:12px;font-weight:600">${hint}</div>`
-        : "");
+        ? `<span title="${hint}" style="pointer-events:none;padding:3px 8px;border-radius:6px;white-space:nowrap;flex:none;` +
+          `overflow:hidden;text-overflow:ellipsis;max-width:42vw;` +
+          `background:rgba(127,29,29,.92);color:#fff;font-size:11px;font-weight:600">${hint}</span>`
+        : "") +
+      `<span title="${statusText}" style="color:rgba(255,255,255,.75);font-size:11px;font-weight:600;` +
+      `white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34vw;flex:none">` +
+      `${statusText}</span>` +
+      `</div>`;
     el.querySelectorAll<HTMLButtonElement>("button[data-mode]").forEach(
       (btn) => {
         btn.addEventListener("click", (e) => {

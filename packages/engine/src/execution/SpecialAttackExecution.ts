@@ -69,6 +69,7 @@ export class SpecialAttackExecution implements Execution {
       orderedAttackBlock: undefined,
       orderedMoveTile: undefined,
       orderedPlantTile: undefined,
+      orderedStrikeTile: undefined,
       // Patrol where the ship can actually sail afterwards: the sea
       // off the target (river mouth for a target up a river), never
       // the river/land tile itself.

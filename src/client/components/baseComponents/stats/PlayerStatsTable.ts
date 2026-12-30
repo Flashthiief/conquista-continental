@@ -26,7 +26,7 @@ const BUILDING_ORDER = {
 } as const satisfies Record<
   Exclude<
     (typeof otherUnits)[number],
-    "wshp" | "subm" | "dstr" | "carr" | "mine" | "fght" | "bomb"
+    "wshp" | "subm" | "dstr" | "carr" | "mine" | "fght" | "bomb" | "dron" | "sate"
   >,
   number
 >;
@@ -55,6 +55,8 @@ const UNIT_LABEL_KEYS = {
   airf: "unit_type.airfield",
   fght: "unit_type.fighter",
   bomb: "unit_type.bomber",
+  dron: "unit_type.drone",
+  sate: "unit_type.satellite",
   abomb: "unit_type.atom_bomb",
   hbomb: "unit_type.hydrogen_bomb",
   mirv: "unit_type.mirv",
