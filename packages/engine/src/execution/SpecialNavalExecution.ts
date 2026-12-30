@@ -135,6 +135,11 @@ abstract class SpecialNavalExecution implements Execution {
   private buildTicksLeft = 0;
   /** Last tick each weapon fired (destroyer uses all of them). */
   protected lastShotTick = -10_000;
+  /** Submarine salvo in progress (30/12): torpedoes still to fire,
+   *  next shot tick. Salvo fires one torpedo every
+   *  submarineSalvoIntervalTicks instead of all damage at once. */
+  protected salvoRemaining = 0;
+  protected salvoNextTick = 0;
   protected lastGunTick = -10_000;
   protected lastClearTick = -10_000;
   protected lastAaTick = -10_000;
@@ -869,6 +874,8 @@ abstract class SpecialNavalExecution implements Execution {
           : waterPathFinderState(this.pathfinder),
       buildTicksLeft: this.buildTicksLeft,
       lastShotTick: this.lastShotTick,
+      salvoRemaining: this.salvoRemaining,
+      salvoNextTick: this.salvoNextTick,
       lastGunTick: this.lastGunTick,
       lastClearTick: this.lastClearTick,
       lastAaTick: this.lastAaTick,
@@ -895,6 +902,8 @@ abstract class SpecialNavalExecution implements Execution {
     }
     this.buildTicksLeft = s.buildTicksLeft;
     this.lastShotTick = s.lastShotTick;
+    this.salvoRemaining = s.salvoRemaining ?? 0;
+    this.salvoNextTick = s.salvoNextTick ?? 0;
     this.lastGunTick = s.lastGunTick;
     this.lastClearTick = s.lastClearTick;
     this.lastAaTick = s.lastAaTick ?? -10_000;
@@ -922,6 +931,9 @@ const SpecialNavalStateSchema = z.object({
   pathfinder: WaterPathFinderSchema.nullable(),
   buildTicksLeft: zInt(),
   lastShotTick: zInt(),
+  // Optional so snapshots from before the staggered salvo restore.
+  salvoRemaining: zInt().optional(),
+  salvoNextTick: zInt().optional(),
   lastGunTick: zInt(),
   lastClearTick: zInt(),
   // Optional so snapshots from before limited AA restore.
@@ -942,9 +954,14 @@ export class SubmarineExecution extends SpecialNavalExecution {
 
   protected refreshState(): void {
     this.unit.updateWarshipState({
-      torpedoesPerSalvo: this.mg
-        .config()
-        .submarineTorpedoesPerSalvo(navalLevelOf(this.unit)),
+      // Bar shows torpedoes remaining while a salvo is launching,
+      // the full salvo size otherwise (30/12).
+      torpedoesPerSalvo:
+        this.salvoRemaining > 0
+          ? this.salvoRemaining
+          : this.mg
+              .config()
+              .submarineTorpedoesPerSalvo(navalLevelOf(this.unit)),
     });
   }
 
@@ -955,6 +972,20 @@ export class SubmarineExecution extends SpecialNavalExecution {
     // it only patrols — an enemy sailing past in torpedo range, in
     // peace or in war, is not shot at and no war is declared by a
     // reflex torpedo.
+    // Order gone (target sunk / owner cancelled): the rest of the
+    // salvo is cancelled; cooldown runs from the last torpedo.
+    if (this.salvoRemaining > 0) {
+      this.salvoRemaining = 0;
+      this.markWeaponFired(
+        Math.max(
+          0,
+          this.lastShotTick +
+            this.mg.config().submarineTorpedoCooldown() -
+            this.mg.ticks(),
+        ),
+      );
+      this.refreshState();
+    }
     this.unit.setTargetUnit(undefined);
     this.patrol();
   }
@@ -965,6 +996,17 @@ export class SubmarineExecution extends SpecialNavalExecution {
 
   protected fireOrdered(target: Unit): void {
     const config = this.mg.config();
+    // Salvo in progress (30/12): launch the next torpedo when its
+    // interval comes, no full cooldown between torpedoes. The
+    // owner may redirect the remaining torpedoes by ordering a
+    // new target; out of range the salvo pauses (pursuit) and
+    // resumes in range.
+    if (this.salvoRemaining > 0) {
+      if (this.mg.ticks() < this.salvoNextTick) return;
+      if (!this.gateAllows(target.owner())) return;
+      this.fireSalvoTorpedo(target);
+      return;
+    }
     if (
       this.cooldownReady(
         this.lastShotTick,
@@ -972,17 +1014,32 @@ export class SubmarineExecution extends SpecialNavalExecution {
       ) &&
       this.gateAllows(target.owner())
     ) {
-      this.lastShotTick = this.mg.ticks();
-      this.markWeaponFired(config.submarineTorpedoCooldown());
-      // Attacking breaks stealth: enemies see the submarine for
-      // the reveal window (an enemy destroyer can then hunt it with
-      // sonar + torpedo; shells/planes still cannot hurt it).
-      this.reveal();
-      // Salvo: torpedoesPerSalvo torpedoes at once, scaling with
-      // naval level (L1 500, L2 1000, L3 1500 total damage).
-      const salvo = config.submarineTorpedoesPerSalvo(navalLevelOf(this.unit));
-      this.damage(target, config.submarineTorpedoDamage() * salvo);
+      this.salvoRemaining = config.submarineTorpedoesPerSalvo(
+        navalLevelOf(this.unit),
+      );
+      this.fireSalvoTorpedo(target);
     }
+  }
+
+  /** One torpedo of the salvo: reveal, damage, schedule the next.
+   *  The 12s cooldown starts only after the last torpedo. */
+  private fireSalvoTorpedo(target: Unit): void {
+    const config = this.mg.config();
+    this.lastShotTick = this.mg.ticks();
+    this.salvoRemaining--;
+    // Attacking breaks stealth: enemies see the submarine for
+    // the reveal window (an enemy destroyer can then hunt it with
+    // sonar + torpedo; shells/planes still cannot hurt it).
+    this.reveal();
+    this.damage(target, config.submarineTorpedoDamage());
+    if (this.salvoRemaining > 0) {
+      this.salvoNextTick =
+        this.mg.ticks() + config.submarineSalvoIntervalTicks();
+      this.markWeaponFired(config.submarineSalvoIntervalTicks());
+    } else {
+      this.markWeaponFired(config.submarineTorpedoCooldown());
+    }
+    this.refreshState();
   }
 
   snapshot(w: SnapshotWriter): ExecRecord {

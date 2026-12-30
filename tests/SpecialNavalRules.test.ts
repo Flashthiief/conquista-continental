@@ -392,8 +392,12 @@ describe("rodada 28/12: naval level = home port (rules 8, 9, 10)", () => {
     game.addExecution(
       new SpecialAttackExecution(alice, sub.id(), warship.id()),
     );
+    // Salvo launches in sequence (30/12): first torpedo at once,
+    // second ~0.7s later — not all damage in one hit.
     executeTicks(game, 3);
-    // One level-2 salvo: 2 x 500 = the whole warship.
+    expect(warship.isActive()).toBe(true);
+    executeTicks(game, 20);
+    // One level-2 salvo: 2 torpedoes sink the warship.
     expect(warship.isActive()).toBe(false);
   });
 
@@ -414,7 +418,55 @@ describe("rodada 28/12: naval level = home port (rules 8, 9, 10)", () => {
       new SpecialAttackExecution(alice, sub.id(), carrier.id()),
     );
     executeTicks(game, 3);
-    expect(carrier.isActive()).toBe(false); // salvo 3 x 500 > 900 HP
+    expect(carrier.isActive()).toBe(true); // first torpedo only
+    executeTicks(game, 20);
+    expect(carrier.isActive()).toBe(false); // salvo sequence sinks it
+  });
+
+  test("level-3 salvo fires 3 torpedoes in sequence, cooldown after the last", () => {
+    const sub = spawnSub(alice, 10, 7);
+    alicePort().increaseLevel();
+    alicePort().increaseLevel();
+    executeTicks(game, 2);
+    expect(sub.warshipState().torpedoesPerSalvo).toBe(3);
+    // Three carriers: each torpedo (800) nearly sinks one (900 HP),
+    // redirect the remaining salvo torpedoes target to target.
+    const carriers = [12, 13, 14].map((x) =>
+      bob.buildUnit(UnitType.AircraftCarrier, game.ref(x, 7), {
+        patrolTile: game.ref(x, 7),
+      }),
+    );
+    const drops: number[] = [];
+    const lastHealth = carriers.map((c) => c.health());
+    let targetIdx = 0;
+    game.addExecution(
+      new SpecialAttackExecution(alice, sub.id(), carriers[0].id()),
+    );
+    for (let i = 0; i < 60 && drops.length < 3; i++) {
+      executeTicks(game, 1);
+      carriers.forEach((c, idx) => {
+        const h = c.isActive() ? c.health() : 0;
+        if (h < lastHealth[idx]) {
+          drops.push(lastHealth[idx] - h);
+          lastHealth[idx] = h;
+        }
+      });
+      if (drops.length > targetIdx && targetIdx < 2) {
+        targetIdx++;
+        game.addExecution(
+          new SpecialAttackExecution(
+            alice,
+            sub.id(),
+            carriers[targetIdx].id(),
+          ),
+        );
+      }
+    }
+    expect(drops).toEqual([800, 800, 800]);
+    // Bar back to full salvo size; weapon reloading (12s) after
+    // the last torpedo, not between torpedoes.
+    expect(sub.warshipState().torpedoesPerSalvo).toBe(3);
+    expect(sub.warshipState().weaponReadyTick).toBeGreaterThan(game.ticks());
   });
 
   test("home port falls: level frozen until the ship rebases at a new port", () => {

@@ -755,6 +755,13 @@ export class Config {
   submarineTorpedoCooldown(): Tick {
     return 120;
   }
+  /** Ticks between torpedoes of one salvo (30/12, Matheus: a
+   *  level-3 sub fired once and waited — the salvo now launches
+   *  visibly in sequence, ~0.7s apart; the 12s cooldown starts
+   *  only after the last torpedo). */
+  submarineSalvoIntervalTicks(): Tick {
+    return 7;
+  }
   /** Torpedoes per salvo by naval level: = level, capped at 3. */
   submarineTorpedoesPerSalvo(navalLevel: number): number {
     return Math.min(3, Math.max(1, navalLevel));
