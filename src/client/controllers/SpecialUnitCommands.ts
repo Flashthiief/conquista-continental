@@ -121,6 +121,29 @@ export function specialTargetRadius(scale: number): number {
 }
 
 /**
+ * Target-click radius for the DIRECT flow (no command mode armed),
+ * where the same click also means "sail to this water" (rodada
+ * 29/12 noite, Matheus online: "clico na unidade, clico no destino
+ * e às vezes não responde"). The armed-attack radius above is 100
+ * Manhattan tiles at minimum zoom and the target list includes
+ * every enemy structure, so a move click on water anywhere near an
+ * enemy coast was hijacked into an attack order on a city/port up
+ * to 100 tiles away — the ship then pursued/waited on the war
+ * warning instead of sailing to the clicked tile, intermittently
+ * depending on zoom and how close the destination was to enemy
+ * structures. Direct clicks keep only a tight slack (the player
+ * who wants a far-off target arms Atacar first, which keeps the
+ * full radius), and the controller additionally never lets a
+ * structure hijack a direct click on water.
+ */
+export function directSpecialTargetRadius(scale: number): number {
+  return Math.min(
+    28,
+    Math.max(SPECIAL_TARGET_RADIUS, Math.ceil(12 / Math.max(scale, 0.05))),
+  );
+}
+
+/**
  * Enemy types a special unit may be ordered to attack, by attacker:
  * - Fighter: pure interceptor — enemy aircraft and AtomBomb only,
  *   never ground/naval targets and never HydrogenBomb/MIRV (the
@@ -187,15 +210,23 @@ export function findSpecialTarget(
   clickRef: TileRef,
   attackerType?: UnitType,
   radius: number = SPECIAL_TARGET_RADIUS,
+  opts: { excludeStructures?: boolean } = {},
 ): UnitView | null {
-  const types = specialTargetTypes(attackerType);
+  const types = specialTargetTypes(attackerType).filter(
+    (type) => !opts.excludeStructures || !Structures.has(type),
+  );
   const candidates = game
     .units(...types)
     .filter(
       (unit) =>
         unit.isActive() &&
         // Docked planes are not targets; kill the base (29/12k).
-        unit.warshipState().state !== "docked" &&
+        // Structures/trade ships have no warship state at all:
+        // warshipState() throws on them, which killed the whole
+        // click (move AND attack) whenever one was a candidate —
+        // found playing 29/12 noite, zoom aberto perto de costa
+        // inimiga. Only a docked plane is excluded.
+        unit.warshipStateOrUndefined()?.state !== "docked" &&
         unit.owner() !== myPlayer &&
         // Allies/teammates are never targets (29/12n): they used
         // to be offered, the engine refused the order in silence,

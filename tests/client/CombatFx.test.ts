@@ -90,8 +90,10 @@ describe("CombatFxDetector", () => {
     expect(torpedo!.x1).toBeCloseTo(120.5);
     expect(torpedo!.x2).toBeCloseTo(160.5);
     expect(boom).toBeDefined();
-    // Explosion waits for the torpedo to arrive.
-    expect(boom!.delayMs).toBe(torpedo!.durationMs);
+    // Explosion starts when the head arrives (before the wake
+    // finishes dissolving), never after the torpedo pops out.
+    expect(boom!.delayMs).toBeLessThan(torpedo!.durationMs);
+    expect(boom!.delayMs).toBeGreaterThan(torpedo!.durationMs * 0.8);
   });
 
   test("hidden submarine torpedo surfaces partway (no position leak)", () => {
@@ -141,7 +143,7 @@ describe("CombatFxDetector", () => {
     // explosion waits for the torpedo at that led point.
     expect(torpedo!.x2).toBeGreaterThan(161.5);
     expect(boom!.x1).toBeCloseTo(torpedo!.x2);
-    expect(boom!.delayMs).toBe(torpedo!.durationMs);
+    expect(boom!.delayMs).toBeLessThan(torpedo!.durationMs);
   });
 
   test("destroyer vs submarine is a depth charge, vs surface a torpedo", () => {
@@ -357,5 +359,57 @@ describe("CombatFxDetector", () => {
     const events = d.observe(mapOf(sub), 100, neverHidden);
     expect(kinds(events)).toContain(CombatFxKind.Torpedo);
     expect(kinds(events)).toContain(CombatFxKind.Explosion);
+  });
+});
+
+describe("destroyer torpedo flight (29/12 noite: some antes de conectar)", () => {
+  test("max-range torpedo is a readable run, explosion on arrival", () => {
+    const d = detector();
+    const warship = unit({
+      unitType: "Warship",
+      ownerID: 2,
+      pos: at(195, 100),
+    });
+    const destroyer = unit({
+      unitType: "Destroyer",
+      ownerID: 1,
+      pos: at(120, 100),
+      targetUnitId: warship.id,
+    });
+    d.observe(mapOf(destroyer, warship), 0, neverHidden);
+    const events = d.observe(
+      mapOf(destroyer, { ...warship, health: 550 }),
+      100,
+      neverHidden,
+    );
+    const torpedo = events.find((e) => e.kind === CombatFxKind.Torpedo);
+    const boom = events.find((e) => e.kind === CombatFxKind.Explosion);
+    // 75 tiles: old clamp crossed it in 620ms and popped out.
+    expect(torpedo!.durationMs).toBeGreaterThanOrEqual(1000);
+    expect(boom!.delayMs).toBeLessThan(torpedo!.durationMs);
+    expect(boom!.delayMs).toBeGreaterThan(800);
+  });
+
+  test("lag-batched displacement does not overshoot the lead", () => {
+    const d = detector();
+    const warship = unit({
+      unitType: "Warship",
+      ownerID: 2,
+      pos: at(160, 100),
+    });
+    const destroyer = unit({
+      unitType: "Destroyer",
+      ownerID: 1,
+      pos: at(120, 100),
+      targetUnitId: warship.id,
+    });
+    d.observe(mapOf(destroyer, warship), 0, neverHidden);
+    // Observed jump of 10 tiles in one observe (online tick batch):
+    // raw lead would aim ~60 tiles past the hull.
+    const hurt = { ...warship, pos: at(170, 100), health: 550 };
+    const events = d.observe(mapOf(destroyer, hurt), 100, neverHidden);
+    const torpedo = events.find((e) => e.kind === CombatFxKind.Torpedo);
+    expect(torpedo!.x2).toBeGreaterThan(170.5);
+    expect(torpedo!.x2).toBeLessThan(185);
   });
 });

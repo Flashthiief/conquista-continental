@@ -55,9 +55,13 @@ export class TradeShipExecution implements Execution {
     Game,
     { tick: number; count: number }
   >();
-  /** Anchored destroyers, shared by every merchant for one tick. */
-  private static anchoredCache: { tick: number; units: Unit[] } | null =
-    null;
+  /** Anchored destroyers, shared by every merchant for one tick.
+   *  Keyed by game: the old single static slot leaked one game's
+   *  blockers into another game running at the same tick. */
+  private static anchoredCache = new WeakMap<
+    Game,
+    { tick: number; units: Unit[] }
+  >();
 
   constructor(
     private origOwner: Player,
@@ -309,7 +313,6 @@ export class TradeShipExecution implements Execution {
     return false;
   }
 
-
   /** Anchored non-ally destroyers whose blockade this merchant
    *  must not cross (allies pass free; everyone else is blocked,
    *  peace or war). */
@@ -318,8 +321,8 @@ export class TradeShipExecution implements Execution {
     // destroyer every tick. The anchored list is computed once per
     // tick for the whole game; friendliness is a cheap filter.
     const tick = this.mg.ticks();
-    let cache = TradeShipExecution.anchoredCache;
-    if (cache === null || cache.tick !== tick) {
+    let cache = TradeShipExecution.anchoredCache.get(this.mg);
+    if (cache === undefined || cache.tick !== tick) {
       const units: Unit[] = [];
       for (const player of this.mg.players()) {
         for (const d of player.units(UnitType.Destroyer)) {
@@ -332,7 +335,7 @@ export class TradeShipExecution implements Execution {
         }
       }
       cache = { tick, units };
-      TradeShipExecution.anchoredCache = cache;
+      TradeShipExecution.anchoredCache.set(this.mg, cache);
     }
     if (cache.units.length === 0) return cache.units;
     const owner = this.tradeShip!.owner();
@@ -343,9 +346,50 @@ export class TradeShipExecution implements Execution {
 
   private insideBlockade(tile: TileRef, blockers: Unit[]): boolean {
     const r = this.mg.config().destroyerBlockadeRadius();
-    return blockers.some(
-      (d) => this.mg.euclideanDistSquared(tile, d.tile()) <= r * r,
-    );
+    const tx = this.mg.x(tile);
+    const ty = this.mg.y(tile);
+    return blockers.some((d) => {
+      const dx = this.mg.x(d.tile()) - tx;
+      if (dx > r || dx < -r) return false;
+      const dy = this.mg.y(d.tile()) - ty;
+      return dy <= r && dy >= -r && dx * dx + dy * dy <= r * r;
+    });
+  }
+
+  /**
+   * Blockers whose disc can actually intersect a detour around the
+   * cur->target corridor (segment distance <= blockade radius +
+   * detour slack). Perf (29/12 noite, "jogo lento online"): the
+   * detour cache key and the A* blocked-check used EVERY anchored
+   * destroyer in the world, so a bot anchoring a line on the other
+   * side of the map invalidated every detouring merchant's cached
+   * route and each A* expansion tested every blocker — in the
+   * 6000-tick world profile TradeShipExecution was 58.6% of tick
+   * time, avoidingPath alone 30.9%. A disc farther than this from
+   * the corridor cannot be crossed by the detour; the next-step
+   * guard in blockadeStep still checks all blockers before the
+   * ship actually steps anywhere.
+   */
+  private relevantBlockers(
+    curTile: TileRef,
+    target: TileRef,
+    blockers: Unit[],
+  ): Unit[] {
+    if (blockers.length <= 1) return blockers;
+    const r = this.mg.config().destroyerBlockadeRadius() + 96;
+    const ax = this.mg.x(curTile);
+    const ay = this.mg.y(curTile);
+    const dx = this.mg.x(target) - ax;
+    const dy = this.mg.y(target) - ay;
+    const lenSq = dx * dx + dy * dy || 1;
+    return blockers.filter((d) => {
+      const px = this.mg.x(d.tile()) - ax;
+      const py = this.mg.y(d.tile()) - ay;
+      const t = Math.max(0, Math.min(1, (px * dx + py * dy) / lenSq));
+      const ex = px - t * dx;
+      const ey = py - t * dy;
+      return ex * ex + ey * ey <= r * r;
+    });
   }
 
   /**
@@ -418,23 +462,39 @@ export class TradeShipExecution implements Execution {
     }
 
     // (Re)compute the avoiding route only when exhausted, the
-    // target changed, or the blocker set changed. The old
+    // target changed, or the RELEVANT blocker set changed. The old
     // every-100-ticks recompute made every detouring merchant
-    // re-run A* in sync — freeze, unfreeze, freeze again (29/12l).
-    const blockersKey = blockers
-      .map((d) => `${d.id()}@${d.tile()}`)
+    // re-run A* in sync — freeze, unfreeze, freeze again (29/12l);
+    // keying on every anchored destroyer worldwide (29/12 noite)
+    // did the same whenever any bot anchored anywhere. The key
+    // uses the anchor tile, not the current tile: a destroyer
+    // still sailing to its station changed tile every tick and
+    // invalidated every detour each tick. The next-step guard
+    // below still refuses to step into any real blockade radius.
+    const relevant = this.relevantBlockers(curTile, target, blockers);
+    const blockersKey = relevant
+      .map((d) => `${d.id()}@${d.warshipState().defensiveLineAnchor}`)
       .join(",");
+    // A computed detour stays valid while it lasts: the relevant
+    // set changes as the merchant itself sails (the corridor
+    // segment moves), and keying staleness on it recomputed the
+    // tile-level A* every few ticks per merchant (302 of 763
+    // searches in the 29/12 noite profile). A new line forming on
+    // the detour is caught by the next-step guard below, which
+    // drops the path and recomputes; a line that left only means
+    // a slightly longer detour until the staggered age limit.
+    const detourAgeLimit = 300 + ((this.tradeShip?.id() ?? 0) % 300);
     const stale =
       this.detourPath === null ||
       this.detourPath.length === 0 ||
       this.detourDst !== target ||
-      this.detourBlockersKey !== blockersKey;
+      this.mg.ticks() - this.detourComputedTick >= detourAgeLimit;
     if (stale) {
       if (!this.claimDetourBudget()) return curTile; // hold a tick
       this.detourComputedTick = this.mg.ticks();
       this.detourDst = target;
       this.detourBlockersKey = blockersKey;
-      this.detourPath = this.avoidingPath(curTile, target, blockers);
+      this.detourPath = this.avoidingPath(curTile, target, relevant);
       if (this.detourPath === null && !this.returningBlocked) {
         // No way through: return to origin, unpaid.
         this.returningBlocked = true;
@@ -446,7 +506,7 @@ export class TradeShipExecution implements Execution {
         this.detourPath = this.avoidingPath(
           curTile,
           this.srcPort.tile(),
-          blockers,
+          this.relevantBlockers(curTile, this.srcPort.tile(), blockers),
         );
         if (this.detourPath === null) {
           // Even the way home is inside the radius: sail home by
@@ -461,9 +521,7 @@ export class TradeShipExecution implements Execution {
     const next = path[0];
     if (next === undefined) {
       this.detourPath = null;
-      return curTile === target && this.returningBlocked
-        ? "complete"
-        : null;
+      return curTile === target && this.returningBlocked ? "complete" : null;
     }
     // Never step into the radius (blockade may have moved/formed).
     if (next !== target && this.insideBlockade(next, blockers)) {
@@ -483,7 +541,11 @@ export class TradeShipExecution implements Execution {
       budget = { tick, count: 0 };
       TradeShipExecution.detourBudget.set(this.mg, budget);
     }
-    if (budget.count >= 2) return false;
+    // One tile-level A* per tick game-wide (was 2): a single
+    // search can still expand tens of thousands of tiles, and two
+    // in one tick was the p99 spike in the 29/12 noite profile.
+    // Waiting merchants hold position one extra tick.
+    if (budget.count >= 1) return false;
     budget.count++;
     return true;
   }
@@ -498,8 +560,57 @@ export class TradeShipExecution implements Execution {
     blockers: Unit[],
   ): TileRef[] | null {
     const mg = this.mg;
-    const blocked = (t: TileRef) =>
-      t !== to && t !== from && this.insideBlockade(t, blockers);
+    // Blocker discs precomputed once: the old blocked() called
+    // insideBlockade per neighbor, which re-read config and every
+    // blocker's tile/coords for each of up to 40k expansions x 8
+    // neighbors (29/12 noite profile: avoidingPath 30.9% of tick).
+    const radius = mg.config().destroyerBlockadeRadius();
+    const radiusSq = radius * radius;
+    const blockerX = blockers.map((d) => mg.x(d.tile()));
+    const blockerY = blockers.map((d) => mg.y(d.tile()));
+    const mapW = mg.width();
+    const mapH = mg.height();
+    const toX = mg.x(to);
+    const toY = mg.y(to);
+    // Enclosed-endpoint pre-check (29/12 noite profile: 334 of
+    // ~1165 detour searches burned the full 40k-expansion cap,
+    // 83% of all expansions). A defensive line anchored at/near a
+    // port puts the destination port deep inside the blockade
+    // disc: every neighbor tile of `to` is blocked, so no avoiding
+    // route can ever enter — but tile-level A* only discovers that
+    // after exploring the reachable ocean. Same for a merchant
+    // whose every exit step is inside a disc. Answer null in O(8)
+    // instead; the caller then returns home unpaid, as before.
+    const insideDisc = (x: number, y: number): boolean => {
+      for (let i = 0; i < blockerX.length; i++) {
+        const bx = blockerX[i] - x;
+        if (bx > radius || bx < -radius) continue;
+        const by = blockerY[i] - y;
+        if (by <= radius && by >= -radius && bx * bx + by * by <= radiusSq) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const hasOpenNeighbor = (tile: TileRef, other: TileRef): boolean => {
+      const tx = tile % mapW;
+      const ty = (tile - tx) / mapW;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = tx + dx;
+          const ny = ty + dy;
+          if (nx < 0 || ny < 0 || nx >= mapW || ny >= mapH) continue;
+          const n = ny * mapW + nx;
+          if (n === other) return true;
+          if (mg.isWater(n) && !insideDisc(nx, ny)) return true;
+        }
+      }
+      return false;
+    };
+    if (!hasOpenNeighbor(to, from) || !hasOpenNeighbor(from, to)) {
+      return null;
+    }
     const heapTile: TileRef[] = [from];
     const heapF: number[] = [0];
     const heapPush = (tile: TileRef, f: number) => {
@@ -539,9 +650,20 @@ export class TradeShipExecution implements Execution {
     const cameFrom = new Map<TileRef, TileRef>();
     const gScore = new Map<TileRef, number>([[from, 0]]);
     const closed = new Set<TileRef>();
-    const h = (t: TileRef) =>
-      Math.abs(mg.x(t) - mg.x(to)) + Math.abs(mg.y(t) - mg.y(to));
     let expansions = 0;
+    // Neighbor offsets in the exact order the old code visited
+    // them (forEachNeighbor N/S/W/E, then the four diagonals), so
+    // the chosen detour path is unchanged — only its cost drops.
+    const offsets: ReadonlyArray<readonly [number, number]> = [
+      [0, -1],
+      [0, 1],
+      [-1, 0],
+      [1, 0],
+      [1, 1],
+      [1, -1],
+      [-1, 1],
+      [-1, -1],
+    ];
     while (heapTile.length > 0) {
       const cur = heapPop();
       if (closed.has(cur)) continue;
@@ -558,28 +680,37 @@ export class TradeShipExecution implements Execution {
       }
       // Bounded search: an impossible detour must not freeze a tick.
       if (++expansions > 40_000) return null;
-      const neighbors: TileRef[] = [];
-      mg.forEachNeighbor(cur, (n) => neighbors.push(n));
-      const cx = mg.x(cur);
-      const cy = mg.y(cur);
-      for (const [dx, dy] of [
-        [1, 1],
-        [1, -1],
-        [-1, 1],
-        [-1, -1],
-      ] as const) {
-        if (mg.isValidCoord(cx + dx, cy + dy)) {
-          neighbors.push(mg.ref(cx + dx, cy + dy));
+      const cx = cur % mapW;
+      const cy = (cur - cx) / mapW;
+      const g = (gScore.get(cur) ?? Infinity) + 1;
+      for (const [dx, dy] of offsets) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx >= mapW || ny >= mapH) continue;
+        const n = ny * mapW + nx;
+        if (closed.has(n)) continue;
+        if (n !== to && !mg.isWater(n)) continue;
+        if (n !== to && n !== from) {
+          let blocked = false;
+          for (let i = 0; i < blockerX.length; i++) {
+            const bx = blockerX[i] - nx;
+            if (bx > radius || bx < -radius) continue;
+            const by = blockerY[i] - ny;
+            if (
+              by <= radius &&
+              by >= -radius &&
+              bx * bx + by * by <= radiusSq
+            ) {
+              blocked = true;
+              break;
+            }
+          }
+          if (blocked) continue;
         }
-      }
-      for (const n of neighbors) {
-        if (!mg.isWater(n) && n !== to) continue;
-        if (blocked(n) || closed.has(n)) continue;
-        const g = (gScore.get(cur) ?? Infinity) + 1;
         if (g < (gScore.get(n) ?? Infinity)) {
           gScore.set(n, g);
           cameFrom.set(n, cur);
-          heapPush(n, g + h(n));
+          heapPush(n, g + Math.abs(nx - toX) + Math.abs(ny - toY));
         }
       }
     }

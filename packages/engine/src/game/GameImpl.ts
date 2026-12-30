@@ -290,6 +290,30 @@ export class GameImpl implements Game {
   private _diplomaticEmbargoes = new Map<string, Tick>();
   /** Embargo toggle anti-spam: "issuer:target" -> next toggle tick. */
   private _embargoToggleCooldowns = new Map<string, Tick>();
+  /**
+   * Per-tick diplomacy list index (29/12 noite, "jogo lento
+   * online"): warsOf/treatiesOf/treatyProposalsOf/ultimatumsOf/
+   * diplomaticEmbargoesOf each scanned every pair for every
+   * player in PlayerImpl.toUpdate — O(players x pairs) per tick,
+   * warsOf+treatiesOf alone ~5% of tick time in the 6000-tick
+   * world profile. The index is built in one pass over each map
+   * on first use in a tick and reused by every player that tick;
+   * _diplomacyVersion is bumped by every diplomacy mutator so a
+   * war declared mid-tick is never served stale.
+   */
+  private _diplomacyVersion = 0;
+  private _diplomacyListCache: {
+    tick: Tick;
+    version: number;
+    wars: Map<number, { other: Player; war: WarState }[]>;
+    treaties: Map<number, { other: Player; treaty: TreatyState }[]>;
+    treatyProposals: Map<
+      number,
+      { other: Player; proposal: TreatyProposalState }[]
+    >;
+    ultimatums: Map<number, { other: Player; ultimatum: UltimatumState }[]>;
+    embargoes: Map<number, Player[]>;
+  } | null = null;
 
   private _isPaused: boolean = false;
   private _winner: Player | Team | null = null;
@@ -644,6 +668,7 @@ export class GameImpl implements Game {
   }
 
   createAlliance(requestor: Player, recipient: Player): MutableAlliance {
+    this._diplomacyVersion++;
     if (requestor === recipient || requestor.isAlliedWith(recipient)) {
       throw new Error(
         `cannot ally ${requestor.name()} with ${recipient.name()}`,
@@ -1503,6 +1528,7 @@ export class GameImpl implements Game {
   }
 
   attemptDiplomaticAttack(attacker: Player, target: Player): DiplomacyAttempt {
+    this._diplomacyVersion++;
     if (
       !this.config().strongDiplomacy() ||
       attacker === target ||
@@ -1754,6 +1780,7 @@ export class GameImpl implements Game {
   }
 
   declareWar(declarer: Player, target: Player): boolean {
+    this._diplomacyVersion++;
     if (!this.diplomacyPairApplies(declarer, target)) return false;
     const existingWar = this._wars.get(this.warKey(declarer, target));
     if (existingWar !== undefined) {
@@ -1903,27 +1930,131 @@ export class GameImpl implements Game {
     };
   }
 
-  warsOf(player: Player): { other: Player; war: WarState }[] {
-    const out: { other: Player; war: WarState }[] = [];
-    const me = player.smallID();
+  /** One-pass diplomacy list index for this tick (see cache field). */
+  private diplomacyLists(): NonNullable<GameImpl["_diplomacyListCache"]> {
+    const cached = this._diplomacyListCache;
+    if (
+      cached !== null &&
+      cached.tick === this._ticks &&
+      cached.version === this._diplomacyVersion
+    ) {
+      return cached;
+    }
+    const push = <T>(map: Map<number, T[]>, id: number, value: T) => {
+      const list = map.get(id);
+      if (list) list.push(value);
+      else map.set(id, [value]);
+    };
+    const wars = new Map<number, { other: Player; war: WarState }[]>();
     for (const war of this._wars.values()) {
-      if (war.a !== me && war.b !== me) continue;
-      const other = this.playerBySmallID(
-        war.a === me ? war.b : war.a,
-      ) as Player;
-      out.push({
-        other,
-        war: {
-          declarerSmallID: war.declarerSmallID,
-          declaredAt: war.declaredAt,
-          activeAt: war.activeAt,
-          active: this._ticks >= war.activeAt,
-        },
+      const state: WarState = {
+        declarerSmallID: war.declarerSmallID,
+        declaredAt: war.declaredAt,
+        activeAt: war.activeAt,
+        active: this._ticks >= war.activeAt,
+      };
+      push(wars, war.a, {
+        other: this.playerBySmallID(war.b) as Player,
+        war: state,
+      });
+      push(wars, war.b, {
+        other: this.playerBySmallID(war.a) as Player,
+        war: state,
       });
     }
+    const treaties = new Map<
+      number,
+      { other: Player; treaty: TreatyState }[]
+    >();
+    for (const treaty of this._treaties.values()) {
+      if (this._ticks >= treaty.expiresAt) continue;
+      const state: TreatyState = {
+        startedAt: treaty.startedAt,
+        expiresAt: treaty.expiresAt,
+      };
+      push(treaties, treaty.a, {
+        other: this.playerBySmallID(treaty.b) as Player,
+        treaty: state,
+      });
+      push(treaties, treaty.b, {
+        other: this.playerBySmallID(treaty.a) as Player,
+        treaty: state,
+      });
+    }
+    const treatyProposals = new Map<
+      number,
+      { other: Player; proposal: TreatyProposalState }[]
+    >();
+    for (const proposal of this._treatyProposals.values()) {
+      if (this._ticks >= proposal.expiresAt) continue;
+      const state: TreatyProposalState = {
+        proposerSmallID: proposal.proposerSmallID,
+        proposedAt: proposal.proposedAt,
+        expiresAt: proposal.expiresAt,
+      };
+      push(treatyProposals, proposal.a, {
+        other: this.playerBySmallID(proposal.b) as Player,
+        proposal: state,
+      });
+      push(treatyProposals, proposal.b, {
+        other: this.playerBySmallID(proposal.a) as Player,
+        proposal: state,
+      });
+    }
+    const ultimatums = new Map<
+      number,
+      { other: Player; ultimatum: UltimatumState }[]
+    >();
+    for (const ultimatum of this._ultimatums.values()) {
+      if (this._ticks >= ultimatum.expiresAt) continue;
+      const state: UltimatumState = {
+        issuerSmallID: ultimatum.issuerSmallID,
+        demandGold: ultimatum.demandGold,
+        issuedAt: ultimatum.issuedAt,
+        expiresAt: ultimatum.expiresAt,
+      };
+      push(ultimatums, ultimatum.a, {
+        other: this.playerBySmallID(ultimatum.b) as Player,
+        ultimatum: state,
+      });
+      push(ultimatums, ultimatum.b, {
+        other: this.playerBySmallID(ultimatum.a) as Player,
+        ultimatum: state,
+      });
+    }
+    const embargoes = new Map<number, Player[]>();
+    for (const key of this._diplomaticEmbargoes.keys()) {
+      const sep = key.indexOf(":");
+      push(
+        embargoes,
+        Number(key.slice(0, sep)),
+        this.playerBySmallID(Number(key.slice(sep + 1))) as Player,
+      );
+    }
     // Deterministic order regardless of map insertion history.
-    out.sort((x, y) => x.other.smallID() - y.other.smallID());
-    return out;
+    const byOther = (x: { other: Player }, y: { other: Player }): number =>
+      x.other.smallID() - y.other.smallID();
+    for (const list of wars.values()) list.sort(byOther);
+    for (const list of treaties.values()) list.sort(byOther);
+    for (const list of treatyProposals.values()) list.sort(byOther);
+    for (const list of ultimatums.values()) list.sort(byOther);
+    for (const list of embargoes.values())
+      list.sort((x, y) => x.smallID() - y.smallID());
+    const built = {
+      tick: this._ticks,
+      version: this._diplomacyVersion,
+      wars,
+      treaties,
+      treatyProposals,
+      ultimatums,
+      embargoes,
+    };
+    this._diplomacyListCache = built;
+    return built;
+  }
+
+  warsOf(player: Player): { other: Player; war: WarState }[] {
+    return [...(this.diplomacyLists().wars.get(player.smallID()) ?? [])];
   }
 
   incomingPeaceProposals(
@@ -1949,6 +2080,7 @@ export class GameImpl implements Game {
   }
 
   proposePeace(proposer: Player, recipient: Player): boolean {
+    this._diplomacyVersion++;
     if (!this.diplomacyPairApplies(proposer, recipient)) return false;
     if (!this._wars.has(this.warKey(proposer, recipient))) return false;
     const pending = this.peaceProposal(proposer, recipient);
@@ -1988,6 +2120,7 @@ export class GameImpl implements Game {
   }
 
   acceptPeace(accepter: Player, proposer: Player): boolean {
+    this._diplomacyVersion++;
     const pending = this.peaceProposal(accepter, proposer);
     if (pending === null || pending.proposerSmallID !== proposer.smallID()) {
       return false;
@@ -2046,6 +2179,7 @@ export class GameImpl implements Game {
   }
 
   rejectPeace(rejecter: Player, proposer: Player): boolean {
+    this._diplomacyVersion++;
     const pending = this.peaceProposal(rejecter, proposer);
     if (pending === null || pending.proposerSmallID !== proposer.smallID()) {
       return false;
@@ -2083,21 +2217,7 @@ export class GameImpl implements Game {
   }
 
   treatiesOf(player: Player): { other: Player; treaty: TreatyState }[] {
-    const out: { other: Player; treaty: TreatyState }[] = [];
-    const me = player.smallID();
-    for (const treaty of this._treaties.values()) {
-      if (this._ticks >= treaty.expiresAt) continue;
-      if (treaty.a !== me && treaty.b !== me) continue;
-      const other = this.playerBySmallID(
-        treaty.a === me ? treaty.b : treaty.a,
-      ) as Player;
-      out.push({
-        other,
-        treaty: { startedAt: treaty.startedAt, expiresAt: treaty.expiresAt },
-      });
-    }
-    out.sort((x, y) => x.other.smallID() - y.other.smallID());
-    return out;
+    return [...(this.diplomacyLists().treaties.get(player.smallID()) ?? [])];
   }
 
   treatyProposal(a: Player, b: Player): TreatyProposalState | null {
@@ -2136,27 +2256,13 @@ export class GameImpl implements Game {
   treatyProposalsOf(
     player: Player,
   ): { other: Player; proposal: TreatyProposalState }[] {
-    const out: { other: Player; proposal: TreatyProposalState }[] = [];
-    const me = player.smallID();
-    for (const proposal of this._treatyProposals.values()) {
-      if (this._ticks >= proposal.expiresAt) continue;
-      if (proposal.a !== me && proposal.b !== me) continue;
-      out.push({
-        other: this.playerBySmallID(
-          proposal.a === me ? proposal.b : proposal.a,
-        ) as Player,
-        proposal: {
-          proposerSmallID: proposal.proposerSmallID,
-          proposedAt: proposal.proposedAt,
-          expiresAt: proposal.expiresAt,
-        },
-      });
-    }
-    out.sort((x, y) => x.other.smallID() - y.other.smallID());
-    return out;
+    return [
+      ...(this.diplomacyLists().treatyProposals.get(player.smallID()) ?? []),
+    ];
   }
 
   proposeTreaty(proposer: Player, recipient: Player): boolean {
+    this._diplomacyVersion++;
     if (!this.diplomacyPairApplies(proposer, recipient)) return false;
     // No treaty on top of a war: make peace first.
     if (this._wars.has(this.warKey(proposer, recipient))) return false;
@@ -2208,6 +2314,7 @@ export class GameImpl implements Game {
   }
 
   acceptTreaty(accepter: Player, proposer: Player): boolean {
+    this._diplomacyVersion++;
     const pending = this.treatyProposal(accepter, proposer);
     if (pending === null || pending.proposerSmallID !== proposer.smallID()) {
       return false;
@@ -2257,6 +2364,7 @@ export class GameImpl implements Game {
   }
 
   rejectTreaty(rejecter: Player, proposer: Player): boolean {
+    this._diplomacyVersion++;
     const pending = this.treatyProposal(rejecter, proposer);
     if (pending === null || pending.proposerSmallID !== proposer.smallID()) {
       return false;
@@ -2303,6 +2411,7 @@ export class GameImpl implements Game {
   }
 
   issueUltimatum(issuer: Player, target: Player): boolean {
+    this._diplomacyVersion++;
     if (!this.diplomacyPairApplies(issuer, target)) return false;
     // No ultimatum on top of a war (already fighting), a treaty
     // (extorting a treaty partner would break its spirit; declare
@@ -2358,6 +2467,7 @@ export class GameImpl implements Game {
   }
 
   acceptUltimatum(payer: Player, issuer: Player): boolean {
+    this._diplomacyVersion++;
     const pending = this.ultimatumState(payer, issuer);
     if (pending === null || pending.issuerSmallID !== issuer.smallID()) {
       return false;
@@ -2408,6 +2518,7 @@ export class GameImpl implements Game {
   }
 
   rejectUltimatum(refuser: Player, issuer: Player): boolean {
+    this._diplomacyVersion++;
     const pending = this.ultimatumState(refuser, issuer);
     if (pending === null || pending.issuerSmallID !== issuer.smallID()) {
       return false;
@@ -2475,25 +2586,7 @@ export class GameImpl implements Game {
   }
 
   ultimatumsOf(player: Player): { other: Player; ultimatum: UltimatumState }[] {
-    const out: { other: Player; ultimatum: UltimatumState }[] = [];
-    const me = player.smallID();
-    for (const ultimatum of this._ultimatums.values()) {
-      if (this._ticks >= ultimatum.expiresAt) continue;
-      if (ultimatum.a !== me && ultimatum.b !== me) continue;
-      out.push({
-        other: this.playerBySmallID(
-          ultimatum.a === me ? ultimatum.b : ultimatum.a,
-        ) as Player,
-        ultimatum: {
-          issuerSmallID: ultimatum.issuerSmallID,
-          demandGold: ultimatum.demandGold,
-          issuedAt: ultimatum.issuedAt,
-          expiresAt: ultimatum.expiresAt,
-        },
-      });
-    }
-    out.sort((x, y) => x.other.smallID() - y.other.smallID());
-    return out;
+    return [...(this.diplomacyLists().ultimatums.get(player.smallID()) ?? [])];
   }
 
   incomingUltimatums(
@@ -2515,6 +2608,7 @@ export class GameImpl implements Game {
 
   /** Expired ultimatums count as refusals (just cause included). */
   private pruneExpiredUltimatums(): void {
+    this._diplomacyVersion++;
     if (this._ultimatums.size === 0) return;
     for (const [key, ultimatum] of this._ultimatums) {
       if (this._ticks < ultimatum.expiresAt) continue;
@@ -2528,6 +2622,7 @@ export class GameImpl implements Game {
   }
 
   setDiplomaticEmbargo(issuer: Player, target: Player, on: boolean): boolean {
+    this._diplomacyVersion++;
     if (!this.diplomacyPairApplies(issuer, target)) return false;
     if (this.hasDiplomaticEmbargo(issuer, target) === on) return false;
     const key = `${issuer.smallID()}:${target.smallID()}`;
@@ -2577,16 +2672,7 @@ export class GameImpl implements Game {
   }
 
   diplomaticEmbargoesOf(player: Player): Player[] {
-    const out: Player[] = [];
-    const prefix = `${player.smallID()}:`;
-    for (const key of this._diplomaticEmbargoes.keys()) {
-      if (!key.startsWith(prefix)) continue;
-      out.push(
-        this.playerBySmallID(Number(key.slice(prefix.length))) as Player,
-      );
-    }
-    out.sort((x, y) => x.smallID() - y.smallID());
-    return out;
+    return [...(this.diplomacyLists().embargoes.get(player.smallID()) ?? [])];
   }
 
   /**
@@ -2599,6 +2685,7 @@ export class GameImpl implements Game {
     target: Player,
     notify: boolean,
   ): void {
+    this._diplomacyVersion++;
     const key = `${issuer.smallID()}:${target.smallID()}`;
     if (!this._diplomaticEmbargoes.delete(key)) return;
     issuer.stopEmbargo(target);
@@ -2636,6 +2723,7 @@ export class GameImpl implements Game {
    * are notified; nations read the state directly.
    */
   private pruneExpiredTreaties(): void {
+    this._diplomacyVersion++;
     for (const [key, proposal] of this._treatyProposals) {
       if (this._ticks < proposal.expiresAt) continue;
       this._treatyProposals.delete(key);
@@ -3499,6 +3587,8 @@ export class GameImpl implements Game {
         },
       ]),
     );
+    this._diplomacyListCache = null;
+    this._diplomacyVersion++;
     this._diplomaticEmbargoes = new Map(
       s.diplomaticEmbargoes.map((e) => [
         `${e.issuer}:${e.target}`,

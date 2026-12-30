@@ -14,8 +14,8 @@ import {
 } from "../src/client/GameModes";
 
 describe("official modes", () => {
-  it("has a provisional game name in one place", () => {
-    expect(GAME_NAME).toBe("Conquista Continental");
+  it("has the Warfront Diplomacy name in one place", () => {
+    expect(GAME_NAME).toBe("Warfront Diplomacy");
   });
 
   it("offers quick battle, conquest as the main mode, and a coming-soon campaign", () => {

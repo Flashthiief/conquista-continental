@@ -1,4 +1,3 @@
-import { assetUrl } from "@openfront/shared/AssetUrls";
 import { LitElement, html } from "lit";
 import { customElement } from "lit/decorators.js";
 import "./CosmeticBackground";
@@ -9,8 +8,8 @@ import "./JingleJamBanner";
 import "./NavAccountMenu";
 import "./NavUtilityIcons";
 import "./NewsBox";
-import "./SteamWishlist";
 import "./StreamingNow";
+import "./WarfrontLogo";
 
 @customElement("play-page")
 export class PlayPage extends LitElement {
@@ -62,11 +61,7 @@ export class PlayPage extends LitElement {
             <div
               class="col-start-2 flex items-center justify-center text-malibu-blue min-w-0"
             >
-              <img
-                src=${assetUrl("images/OpenFrontLogo.svg")}
-                alt="OpenFront"
-                class="h-full w-auto"
-              />
+              <warfront-logo variant="bar"></warfront-logo>
             </div>
 
             <!-- Right slot: bell, help, settings and the profile control. The menu is
@@ -151,12 +146,6 @@ export class PlayPage extends LitElement {
           place="home"
           class="block empty:hidden px-2 sm:px-0"
         ></feedback-poll-spot>
-
-        <!-- Desktop gets the compact footer button instead. -->
-        <steam-wishlist
-          campaign="home_mobile"
-          class="block px-2 pb-4 lg:hidden"
-        ></steam-wishlist>
       </div>
     `;
   }

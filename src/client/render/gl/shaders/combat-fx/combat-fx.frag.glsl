@@ -89,7 +89,11 @@ void main() {
     float bow = disc(abs(noseDist - eff * 0.9), thin * 0.16, thin * 0.42) * 0.5;
 
     color = mix(vec3(0.82, 0.96, 0.97), bodyColor, body);
-    alpha = max(body * 0.96, max(wake, bow));
+    // After arrival (t > 1/1.18, when the explosion starts) the
+    // wake dissolves into the blast instead of popping out whole
+    // at t=1 (29/12 noite: "torpedo some logo depois").
+    float dissolve = 1.0 - smoothstep(0.85, 1.0, t) * 0.9;
+    alpha = max(body * 0.96, max(wake, bow)) * dissolve;
   } else if (kind < 1.5) {
     // ---- Tracer: glowing head, fading tail --------------------------
     float head = len * min(1.0, t * 2.4);

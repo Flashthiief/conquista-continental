@@ -4,6 +4,7 @@ import { UnitType } from "../../packages/engine-api/src/game/GameTypes";
 import {
   airfieldBuildBlock,
   attackOrderStatus,
+  directSpecialTargetRadius,
   findSpecialTarget,
   isLandAircraft,
   isSpecialCommandUnit,
@@ -181,7 +182,7 @@ describe("attack command feedback (29/12n)", () => {
     const mkUnit = (owner: unknown, tile: number) =>
       ({
         isActive: () => true,
-        warshipState: () => ({}),
+        warshipStateOrUndefined: () => ({}),
         owner: () => owner,
         tile: () => tile,
       }) as never;
@@ -193,6 +194,36 @@ describe("attack command feedback (29/12n)", () => {
     // never the ally (the engine used to refuse it in silence).
     const found = findSpecialTarget(game, me, 100 as never, undefined, 10);
     expect(found?.owner()).toBe(enemy);
+  });
+
+  it("findSpecialTarget survives structure/trade-ship candidates (no warship state)", () => {
+    // Regression 29/12 noite, found playing: warshipState() throws
+    // on structures and trade ships, so any move/attack click with
+    // one inside the radius died with a pageerror and the ship
+    // "não respondia". Only docked planes are excluded.
+    const enemy = { name: "enemy" };
+    const me = { isFriendly: () => false } as never;
+    const structure = {
+      isActive: () => true,
+      warshipState: () => {
+        throw new Error("warshipState called on non-warship unit");
+      },
+      warshipStateOrUndefined: () => undefined,
+      owner: () => enemy,
+      tile: () => 102,
+    } as never;
+    const dockedPlane = {
+      isActive: () => true,
+      warshipStateOrUndefined: () => ({ state: "docked" }),
+      owner: () => enemy,
+      tile: () => 100,
+    } as never;
+    const game = {
+      units: () => [dockedPlane, structure],
+      manhattanDist: (a: number, b: number) => Math.abs(a - b),
+    } as never;
+    const found = findSpecialTarget(game, me, 100 as never, undefined, 10);
+    expect(found).toBe(structure);
   });
 
   it("attack order status maps the engine block codes for the bar", () => {
@@ -673,5 +704,48 @@ describe("land air force (aeródromo/caça/bombardeiro, 2026-12-29)", () => {
     expect(en.build_menu.desc.fighter).toContain("scrambles on its own");
     expect(en.build_menu.desc.bomber).toContain("175 tiles");
     expect(en.build_menu.desc.bomber).toContain("cannot hit submarines");
+  });
+});
+
+describe("direct click move vs attack (29/12 noite: nao responde)", () => {
+  it("direct radius is capped; armed attack keeps full slack", () => {
+    expect(directSpecialTargetRadius(2)).toBe(10);
+    expect(directSpecialTargetRadius(0.5)).toBe(24);
+    // Was 100 tiles at minimum zoom: a move click on water near an
+    // enemy coast became an attack on a city/port far away.
+    expect(directSpecialTargetRadius(0.2)).toBe(28);
+    expect(specialTargetRadius(0.2)).toBe(100);
+  });
+
+  it("excludeStructures keeps ships, drops cities/ports", () => {
+    const me = { isFriendly: () => false } as never;
+    const enemy = { name: "enemy" };
+    const mkUnit = (type: UnitType, tile: number) =>
+      ({
+        isActive: () => true,
+        warshipStateOrUndefined: () => ({}),
+        owner: () => enemy,
+        tile: () => tile,
+        type: () => type,
+      }) as never;
+    const city = mkUnit(UnitType.City, 101);
+    const ship = mkUnit(UnitType.Warship, 140);
+    const game = {
+      units: (...types: UnitType[]) =>
+        [city, ship].filter((u) =>
+          types.includes((u as never as { type(): UnitType }).type()),
+        ),
+      manhattanDist: (a: number, b: number) => Math.abs(a - b),
+    } as never;
+    // Direct water click next to the city: no hijack into attack.
+    expect(
+      findSpecialTarget(game, me, 100 as never, UnitType.Destroyer, 28, {
+        excludeStructures: true,
+      }),
+    ).toBeNull();
+    // Armed attack / land click: structure is a valid target.
+    expect(
+      findSpecialTarget(game, me, 100 as never, UnitType.Destroyer, 28),
+    ).toBe(city);
   });
 });

@@ -87,18 +87,27 @@ export class HomeModes extends LitElement {
       : translateText("home_modes.duration_range", { min, max });
   }
 
-  private renderModeCard(mode: OfficialMode) {
+  private renderModeCard(mode: OfficialMode, index: number) {
     const rotation = rotationState(mode, this.nowMs);
     const starting = this.startingModeId === mode.id;
     const config = mode.config;
     return html`
       <article
-        class="flex flex-col gap-3 rounded-xl border border-teal-100/10 bg-[#0a1a24]/90 p-5 text-white backdrop-blur-sm ${
-          mode.featured ? "border-teal-300/50 ring-1 ring-teal-300/60" : ""
+        class="flex flex-col gap-3 rounded-md border border-[#ece5d3]/10 border-t-2 bg-[#171f21]/92 p-5 text-[#f4efe2] shadow-[0_10px_30px_rgba(0,0,0,0.35)] ${
+          mode.featured
+            ? "border-t-[#c9a86a] ring-1 ring-[#c9a86a]/35"
+            : "border-t-[#8fb3a4]/40"
         } ${mode.available ? "" : "opacity-70"}"
       >
         <div class="flex items-start justify-between gap-2">
-          <h3 class="text-xl font-bold tracking-wide">
+          <span
+            class="font-display text-sm font-bold tracking-[0.3em] text-[#c9a86a]/80"
+            aria-hidden="true"
+            >${["I", "II", "III"][index] ?? ""}</span
+          >
+          <h3
+            class="min-w-0 flex-1 font-display text-[22px] font-bold tracking-wide"
+          >
             ${translateText(mode.titleKey)}
           </h3>
           <span
@@ -110,7 +119,7 @@ export class HomeModes extends LitElement {
         ${
           mode.featured
             ? html`<span
-                class="w-fit rounded bg-teal-400/15 px-2 py-0.5 text-xs font-bold uppercase tracking-widest text-teal-300"
+                class="w-fit rounded-sm bg-[#c9a86a]/15 px-2 py-0.5 text-xs font-bold uppercase tracking-widest text-[#d8bd8a]"
               >
                 ${translateText("home_modes.main_mode")}
               </span>`
@@ -156,10 +165,10 @@ export class HomeModes extends LitElement {
                   class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-white/70"
                 >
                   <span
-                    class="inline-block size-2 rounded-full bg-emerald-400"
+                    class="inline-block size-2 rounded-full bg-[#9db89a]"
                     aria-hidden="true"
                   ></span>
-                  <span class="font-semibold text-emerald-300">
+                  <span class="font-semibold text-[#b7cdb2]">
                     ${translateText("home_modes.match_open")}
                   </span>
                   <span>
@@ -182,9 +191,11 @@ export class HomeModes extends LitElement {
             data-mode=${mode.id}
             @click=${() => this.enterMode(mode)}
             ?disabled=${!mode.available || this.startingModeId !== null}
-            class="w-full rounded-lg px-4 py-3 text-base font-bold uppercase tracking-wider transition-all duration-200 ${
+            class="w-full rounded-sm px-4 py-3 text-base font-bold uppercase tracking-[0.14em] transition-colors duration-150 ${
               mode.available
-                ? "bg-teal-600 text-white hover:bg-teal-500 active:bg-teal-700 disabled:opacity-60"
+                ? mode.featured
+                  ? "bg-[#c9a86a] text-[#1d1a12] hover:bg-[#d8bd8a] active:bg-[#b5965a] disabled:opacity-60"
+                  : "bg-[#4d7268] text-white hover:bg-[#5c8578] active:bg-[#3f5f56] disabled:opacity-60"
                 : "cursor-not-allowed bg-white/10 text-white/50"
             }"
           >
@@ -204,9 +215,16 @@ export class HomeModes extends LitElement {
   render() {
     return html`
       <section class="flex w-full flex-col gap-4 px-4 sm:px-0">
-        <header class="flex flex-col gap-1 pt-2">
+        <header
+          class="flex flex-col gap-2 border-l-2 border-[#c9a86a]/70 pl-4 pt-1"
+        >
+          <p
+            class="text-[11px] font-bold uppercase tracking-[0.32em] text-[#c9a86a]"
+          >
+            ${translateText("home_modes.eyebrow")}
+          </p>
           <h1
-            class="text-3xl font-extrabold uppercase tracking-wide text-white lg:text-4xl"
+            class="font-display text-4xl font-bold uppercase tracking-[0.06em] text-[#f4efe2] lg:text-5xl"
           >
             ${GAME_NAME}
           </h1>
@@ -216,18 +234,18 @@ export class HomeModes extends LitElement {
             ${translateText("home_modes.subtitle")}
           </p>
           <p
-            class="mt-1 flex w-fit items-center gap-2 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-3 py-1 text-sm font-medium text-emerald-200"
+            class="mt-1 flex w-fit items-center gap-2 rounded-full border border-[#9db89a]/35 bg-[#9db89a]/10 px-3 py-1 text-sm font-medium text-[#c4d8bf]"
           >
             <span
-              class="inline-block size-2 rounded-full bg-emerald-400"
+              class="inline-block size-2 rounded-full bg-[#9db89a]"
               aria-hidden="true"
             ></span>
             ${translateText("home_modes.always_open")}
           </p>
         </header>
 
-        <div class="grid gap-4 md:grid-cols-3">
-          ${OFFICIAL_MODES.map((mode) => this.renderModeCard(mode))}
+        <div class="grid gap-4 md:grid-cols-[1fr_1.12fr_1fr] md:items-stretch">
+          ${OFFICIAL_MODES.map((mode, i) => this.renderModeCard(mode, i))}
         </div>
 
         <div
@@ -236,7 +254,7 @@ export class HomeModes extends LitElement {
           <button
             data-action="custom-game"
             @click=${this.openCustomGame}
-            class="rounded-lg border border-teal-100/15 bg-[#0a1a24]/90 px-4 py-2 font-semibold uppercase tracking-wider text-white transition-all duration-200 hover:border-teal-300/40 hover:brightness-125 active:brightness-95"
+            class="rounded-sm border border-[#ece5d3]/15 bg-[#171f21]/92 px-4 py-2 font-semibold uppercase tracking-wider text-[#f4efe2] transition-colors duration-150 hover:border-[#c9a86a]/50 hover:bg-[#1e282a]"
           >
             ${translateText("home_modes.custom_game")}
           </button>

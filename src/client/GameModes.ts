@@ -10,7 +10,7 @@ import type { GameConfig } from "@openfront/engine-api/Schemas";
 /**
  * Official modes for the home screen ("fatia 1": home + modes).
  *
- * This fork keeps the OpenFront base (AGPL v3, see LICENSE) and its
+ * Warfront Diplomacy keeps the OpenFront base (AGPL v3, see LICENSE) and its
  * multiplayer/custom flows untouched. The official matches below are, for
  * now, started locally as single-player games against nation AIs + tribes
  * (see SinglePlayerModal.startOfficialMode): there is no matchmaking server
@@ -22,8 +22,8 @@ import type { GameConfig } from "@openfront/engine-api/Schemas";
  * mode configs and the home cards stay as they are.
  */
 
-/** Provisional game name. Change it here and the whole home follows. */
-export const GAME_NAME = "Conquista Continental";
+/** Public game name (English, worldwide audience). Change it here and the home follows. */
+export const GAME_NAME = "Warfront Diplomacy";
 
 export type OfficialModeId = "batalha-rapida" | "conquista" | "campanha-longa";
 

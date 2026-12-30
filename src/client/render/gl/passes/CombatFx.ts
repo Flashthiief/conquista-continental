@@ -138,6 +138,27 @@ const SMOKE_TYPES: ReadonlySet<string> = new Set([
  *  combat events are emitted before wake/smoke, which get trimmed. */
 export const MAX_COMBAT_FX_PER_TICK = 420;
 
+/**
+ * Fraction of a torpedo event's duration at which the head reaches
+ * the target in the shader (`prog = min(1, t * 1.18)` in
+ * combat-fx.frag.glsl, so arrival is t = 1/1.18 ≈ 0.847). The
+ * explosion is delayed to this instant — not to the full duration:
+ * before (29/12 noite) the head arrived, sat on the hull, and the
+ * whole effect was discarded at t=1 before the explosion started,
+ * so the torpedo read as vanishing just before connecting.
+ */
+export const TORPEDO_ARRIVAL_FRACTION = 1 / 1.18;
+
+/**
+ * Synthesized torpedo flight time. 16ms/tile with a floor/cap so a
+ * max-range shot (75 tiles) is a readable ~1.2s run instead of the
+ * old clamp(dist * 11, 260, 620), which crossed 75 tiles in 620ms
+ * and popped out before the eye could follow it to the hull.
+ */
+export function torpedoFlightMs(distTiles: number): number {
+  return clamp(distTiles * 16, 420, 1250);
+}
+
 const clamp = (v: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, v));
 
@@ -276,6 +297,17 @@ export class CombatFxDetector {
       velY = 0,
     ) => {
       const boomSize = clamp(6 + damageFrac * 14, 6, 13) + (sunk ? 3 : 0);
+      // Cap the lead velocity at a real hull speed (ships step at
+      // most one tile per tick, diagonal ≈1.41). Online, a laggy
+      // tick batch makes the observed displacement span several
+      // ticks; leading with it raw overshot the hull by many tiles
+      // and the torpedo/explosion landed on empty water past the
+      // target — "some antes de conectar" (29/12 noite).
+      const velMag = Math.hypot(velX, velY);
+      if (velMag > 1.5) {
+        velX = (velX / velMag) * 1.5;
+        velY = (velY / velMag) * 1.5;
+      }
       const attacker = pickAttacker(victimId, victimOwner, vx, vy);
       if (attacker) {
         const a = this.xy(attacker);
@@ -292,11 +324,12 @@ export class CombatFxDetector {
             const t = isHidden(attacker) ? 0.45 : 0;
             const sx = a.x + (vx - a.x) * t;
             const sy = a.y + (vy - a.y) * t;
-            const flight = clamp(dist * (1 - t) * 11, 260, 620);
-            const lx = vx + velX * (flight / 100);
-            const ly = vy + velY * (flight / 100);
+            const flight = torpedoFlightMs(dist * (1 - t));
+            const arrival = flight * TORPEDO_ARRIVAL_FRACTION;
+            const lx = vx + velX * (arrival / 100);
+            const ly = vy + velY * (arrival / 100);
             push(CombatFxKind.Torpedo, sx, sy, lx, ly, 0, flight, 2.6);
-            explosionAt(lx, ly, flight, boomSize);
+            explosionAt(lx, ly, arrival, boomSize);
             return;
           }
           case UT_DESTROYER: {
@@ -310,11 +343,12 @@ export class CombatFxDetector {
               // not the weak gun: draw the bubble-wake torpedo so it
               // does not read as a stray red glow (Matheus 29/12h
               // mistook it for a moving enemy mine).
-              const flight = clamp(dist * 11, 260, 620);
-              const lx = vx + velX * (flight / 100);
-              const ly = vy + velY * (flight / 100);
+              const flight = torpedoFlightMs(dist);
+              const arrival = flight * TORPEDO_ARRIVAL_FRACTION;
+              const lx = vx + velX * (arrival / 100);
+              const ly = vy + velY * (arrival / 100);
               push(CombatFxKind.Torpedo, a.x, a.y, lx, ly, 0, flight, 2.4);
-              explosionAt(lx, ly, flight, boomSize * 0.8);
+              explosionAt(lx, ly, arrival, boomSize * 0.8);
             }
             return;
           }
@@ -401,8 +435,13 @@ export class CombatFxDetector {
       // rings travelling across the water with no damage event —
       // Matheus read them as random click/sonar marks.
       const STRUCTURE_TYPES = new Set([
-        "City", "Port", "Factory", "DefensePost", "MissileSilo",
-        "SAMLauncher", "Airfield",
+        "City",
+        "Port",
+        "Factory",
+        "DefensePost",
+        "MissileSilo",
+        "SAMLauncher",
+        "Airfield",
       ]);
       if (!target || !STRUCTURE_TYPES.has(target.unitType)) continue;
       const tp = this.xy(target);

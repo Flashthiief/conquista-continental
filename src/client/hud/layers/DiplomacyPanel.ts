@@ -180,15 +180,13 @@ export class DiplomacyPanel extends LitElement implements Controller {
    */
   private recentWars(me: PlayerView) {
     const seen = new Set<string>();
-    const out: { declarer: number; victim: number; declaredAt: number }[] =
-      [];
+    const out: { declarer: number; victim: number; declaredAt: number }[] = [];
     for (const p of this.game.playerViews()) {
       for (const w of p.wars()) {
         if (p.smallID() === me.smallID() || w.other === me.smallID()) {
           continue;
         }
-        const victim =
-          w.declarer === p.smallID() ? w.other : p.smallID();
+        const victim = w.declarer === p.smallID() ? w.other : p.smallID();
         const key = `${w.declarer}:${victim}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -254,7 +252,7 @@ export class DiplomacyPanel extends LitElement implements Controller {
   private reputationBadge(value: number) {
     const color =
       value >= 80
-        ? "text-teal-300 border-teal-400/40"
+        ? "text-[#a9c6b4] border-[#8fb3a4]/45"
         : value >= 50
           ? "text-amber-300 border-amber-400/40"
           : "text-red-300 border-red-400/40";
@@ -314,7 +312,7 @@ export class DiplomacyPanel extends LitElement implements Controller {
       kind === "war"
         ? "border-red-400/50 text-red-200 hover:bg-red-500/20"
         : kind === "peace"
-          ? "border-teal-400/50 text-teal-200 hover:bg-teal-500/20"
+          ? "border-[#c9a86a]/55 text-[#cfe0d4] hover:bg-[#8fb3a4]/15"
           : "border-white/20 text-white/70 hover:bg-white/10";
     return html`<button
       class="rounded-md border px-2 py-1 text-[11px] font-semibold transition ${cls}"
@@ -398,7 +396,7 @@ export class DiplomacyPanel extends LitElement implements Controller {
 
     return html`
       <div
-        class="pointer-events-auto fixed right-3 top-16 z-[1000] w-[300px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-white/10 bg-[#0b1622]/90 text-white shadow-2xl backdrop-blur-md"
+        class="pointer-events-auto fixed right-3 top-16 z-[1000] w-[300px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-md border border-white/10 bg-[#171f21]/92 text-white shadow-2xl backdrop-blur-md"
       >
         <button
           class="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-white/5"
@@ -410,7 +408,7 @@ export class DiplomacyPanel extends LitElement implements Controller {
           aria-expanded=${this.open}
         >
           <span
-            class="grid size-6 shrink-0 place-items-center rounded-full border border-teal-400/50 text-[11px] font-bold text-teal-300"
+            class="grid size-6 shrink-0 place-items-center rounded-full border border-[#c9a86a]/55 text-[11px] font-bold text-[#a9c6b4]"
             aria-hidden="true"
             >§</span
           >
@@ -420,7 +418,7 @@ export class DiplomacyPanel extends LitElement implements Controller {
           ${
             pendingOffers > 0
               ? html`<span
-                  class="rounded-full bg-teal-400 px-1.5 py-px text-[11px] font-bold text-[#06231f]"
+                  class="rounded-full bg-[#c9a86a] px-1.5 py-px text-[11px] font-bold text-[#1d1a12]"
                   >${pendingOffers}</span
                 >`
               : html``
@@ -444,7 +442,7 @@ export class DiplomacyPanel extends LitElement implements Controller {
                   </div>
                   ${
                     shield > 0
-                      ? html`<div class="py-0.5 text-[11px] text-teal-200/80">
+                      ? html`<div class="py-0.5 text-[11px] text-[#cfe0d4]/80">
                           ${translateText("diplomacy_panel.shield", {
                             seconds: shield,
                           })}
@@ -453,11 +451,16 @@ export class DiplomacyPanel extends LitElement implements Controller {
                   }
                   ${
                     me.isBetrayalExposed()
-                      ? html`<div class="py-0.5 text-[11px] font-semibold text-red-300">
-                          ${translateText("diplomacy_panel.betrayal_exposed_me", {
-                            minutes: Math.floor(myExposureLeft / 60),
-                            seconds: myExposureLeft % 60,
-                          })}
+                      ? html`<div
+                          class="py-0.5 text-[11px] font-semibold text-red-300"
+                        >
+                          ${translateText(
+                            "diplomacy_panel.betrayal_exposed_me",
+                            {
+                              minutes: Math.floor(myExposureLeft / 60),
+                              seconds: myExposureLeft % 60,
+                            },
+                          )}
                         </div>`
                       : html``
                   }
@@ -578,7 +581,7 @@ export class DiplomacyPanel extends LitElement implements Controller {
                               other,
                               status,
                               proposal !== undefined && !proposal.outgoing
-                                ? "text-teal-200"
+                                ? "text-[#cfe0d4]"
                                 : "text-red-200/90",
                               actions,
                             );
@@ -608,7 +611,7 @@ export class DiplomacyPanel extends LitElement implements Controller {
                                   ),
                               proposal.outgoing
                                 ? "text-white/50"
-                                : "text-teal-200",
+                                : "text-[#cfe0d4]",
                               proposal.outgoing
                                 ? html``
                                 : html`
@@ -647,7 +650,7 @@ export class DiplomacyPanel extends LitElement implements Controller {
                                 minutes: Math.floor(left / 60),
                                 seconds: left % 60,
                               }) + this.personalityLabel(other),
-                              "text-teal-200/90",
+                              "text-[#cfe0d4]/90",
                               html``,
                             );
                           })}
@@ -731,7 +734,7 @@ export class DiplomacyPanel extends LitElement implements Controller {
                             this.row(
                               other,
                               translateText("diplomacy_panel.embargo_mine"),
-                              "text-amber-200/90",
+                              "text-[#d8bd8a]",
                               this.actionButton(
                                 translateText("diplomacy_panel.lift_embargo"),
                                 "quiet",
@@ -767,7 +770,7 @@ export class DiplomacyPanel extends LitElement implements Controller {
                             this.row(
                               ally,
                               translateText("diplomacy_panel.ally"),
-                              "text-teal-200/90",
+                              "text-[#cfe0d4]/90",
                               html``,
                             ),
                           )}
@@ -783,14 +786,15 @@ export class DiplomacyPanel extends LitElement implements Controller {
                             ${translateText("diplomacy_panel.recent_wars")}
                           </div>
                           ${recentWars.map(
-                            (w) => html`<div
-                              class="truncate py-0.5 text-[12px] text-white/70"
-                            >
-                              ${translateText("diplomacy_panel.recent_war", {
-                                name: w.declarerView.displayName(),
-                                other: w.victimView.displayName(),
-                              })}
-                            </div>`,
+                            (w) =>
+                              html`<div
+                                class="truncate py-0.5 text-[12px] text-white/70"
+                              >
+                                ${translateText("diplomacy_panel.recent_war", {
+                                  name: w.declarerView.displayName(),
+                                  other: w.victimView.displayName(),
+                                })}
+                              </div>`,
                           )}
                         `
                       : html``

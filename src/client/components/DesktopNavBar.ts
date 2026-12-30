@@ -1,4 +1,3 @@
-import { assetUrl } from "@openfront/shared/AssetUrls";
 import { LitElement, html } from "lit";
 import { customElement } from "lit/decorators.js";
 import { on, whileConnected } from "../Lifecycle";
@@ -8,6 +7,7 @@ import { StoreNewBadgeController } from "../StoreNewBadge";
 import { NavNotificationsController } from "./NavNotificationsController";
 import { FeatureSeenController, newBadge } from "./NewBadge";
 import "./NavUtilityIcons";
+import "./WarfrontLogo";
 
 @customElement("desktop-nav-bar")
 export class DesktopNavBar extends LitElement {
@@ -61,16 +61,10 @@ export class DesktopNavBar extends LitElement {
     // not the sticky host, so the host's offset below a header ad stays exact.
     return html`
       <nav
-        class="hidden lg:flex w-full bg-zinc-900/90 backdrop-blur-md items-center justify-center gap-8 py-4 shrink-0 z-50 relative compact:[zoom:0.75]"
+        class="hidden lg:flex w-full bg-[#10161a]/95 border-b border-[#c9a86a]/15 items-center justify-center gap-8 py-3 shrink-0 z-50 relative compact:[zoom:0.75]"
       >
         <div class="flex flex-col items-center justify-center">
-          <div class="h-8">
-            <img
-              class="block h-full aspect-[1364/259]"
-              src=${assetUrl("images/OpenFrontLogo.svg")}
-              alt="OpenFront"
-            />
-          </div>
+          <warfront-logo></warfront-logo>
           <div
             id="game-version"
             class="l-header__highlightText text-center"

@@ -1701,7 +1701,6 @@
     "level": "Level {level}",
     "no_talents": "No talents yet — expand, build, trade and do diplomacy to earn XP.",
     "pending": "{count} pending choice(s)",
-    "rank": "{name} {rank}",
     "talent_border_guard": "Border guard",
     "talent_border_guard_desc": "+3% defense",
     "talent_embassy_network": "Embassy network",
@@ -1966,6 +1965,7 @@
     "campaign_title": "Long Campaign",
     "coming_soon": "Coming soon",
     "coming_soon_note": "Not open yet. The official matches above are already live.",
+    "credit": "Built on OpenFront, free software under AGPL-3.0",
     "conquest_tagline": "The main mode: build relationships, declare wars with warning, and conquer the continent in real time.",
     "conquest_title": "Conquest",
     "custom_game": "Custom game",
@@ -1974,6 +1974,7 @@
     "duration_plus": "{min}+ min",
     "duration_range": "{min}–{max} min",
     "enter": "Enter",
+    "eyebrow": "Real-time strategy · diplomacy first",
     "main_mode": "Main mode",
     "map_line": "Map: {map}",
     "match_number": "official match #{number}",
@@ -2420,7 +2421,7 @@
   "main": {
     "account": "Account",
     "clans": "Clans",
-    "copyright": "© OpenFront™ and Contributors",
+    "copyright": "© Warfront Diplomacy",
     "create": "Create Lobby",
     "discord_avatar_alt": "Discord profile avatar",
     "github": "GitHub",
@@ -2445,11 +2446,10 @@
     "solo": "Solo",
     "store": "Store",
     "terms_of_service": "Terms of Service",
-    "title": "OpenFront (ALPHA)",
+    "title": "Warfront Diplomacy",
     "troubleshooting": "Troubleshooting",
     "tutorial": "Tutorial",
-    "user_avatar_alt": "{username}'s avatar",
-    "wiki": "Wiki"
+    "user_avatar_alt": "{username}'s avatar"
   },
   "make_your_own": {
     "leave_confirm": "Leave this lobby to open the editor?",
@@ -2872,7 +2872,7 @@
   },
   "news_box": {
     "dismiss": "Dismiss",
-    "firefox_warning": "OpenFront.io doesn't perform well with [Firefox-based browsers](https://simple.wikipedia.org/wiki/Web_browsers_based_on_Firefox). We recommend using a [Chromium-based browser](https://en.wikipedia.org/wiki/Chromium_(web_browser)#Browsers_based_on_Chromium) for best performance.",
+    "firefox_warning": "Warfront Diplomacy doesn't perform well with [Firefox-based browsers](https://simple.wikipedia.org/wiki/Web_browsers_based_on_Firefox). We recommend using a [Chromium-based browser](https://en.wikipedia.org/wiki/Chromium_(web_browser)#Browsers_based_on_Chromium) for best performance.",
     "go_to_item": "Go to item {num}",
     "news": "NEWS",
     "tournament": "TOURNAMENT",

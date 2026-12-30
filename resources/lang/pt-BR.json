@@ -1434,6 +1434,8 @@
     "video_tutorial_title": "OpenFront.io Tutorial"
   },
   "home_modes": {
+    "eyebrow": "Estratégia em tempo real · diplomacia primeiro",
+    "credit": "Feito sobre o OpenFront, software livre sob AGPL-3.0",
     "always_open": "Partidas oficiais sempre abertas: os bots completam as vagas, sem esperar lobby encher.",
     "campaign_tagline": "A campanha longa, com horário marcado e diplomacia completa. Em preparação.",
     "campaign_title": "Campanha Longa",
@@ -1629,7 +1631,7 @@
   "main": {
     "account": "Conta",
     "clans": "Clãs",
-    "copyright": "© OpenFront™ e Contribuidores",
+    "copyright": "© Warfront Diplomacy",
     "create": "Criar Sala",
     "discord_avatar_alt": "Avatar do perfil do Discord",
     "github": "GitHub",
@@ -1651,7 +1653,7 @@
     "solo": "Solo",
     "store": "Loja",
     "terms_of_service": "Termos de Serviço",
-    "title": "OpenFront (ALFA)",
+    "title": "Warfront Diplomacy",
     "troubleshooting": "Solução de problemas",
     "tutorial": "Tutorial",
     "user_avatar_alt": "Avatar de {username}",
@@ -1922,7 +1924,7 @@
   },
   "news_box": {
     "dismiss": "Ignorar",
-    "firefox_warning": "O OpenFront.io não performa bem com navegadores baseados em Firefox\n(https://simple.wikipedia.org/wiki/Web_browsers_based_on_Firefox). Recomendamos que você utilize um navegador baseado no Chromium\n(https://en.wikipedia.org/wiki/Chromium_(web_browser)#Browsers_based_on_Chromium) para um melhor desempenho.",
+    "firefox_warning": "O Warfront Diplomacy não performa bem com navegadores baseados em Firefox\n(https://simple.wikipedia.org/wiki/Web_browsers_based_on_Firefox). Recomendamos que você utilize um navegador baseado no Chromium\n(https://en.wikipedia.org/wiki/Chromium_(web_browser)#Browsers_based_on_Chromium) para um melhor desempenho.",
     "go_to_item": "Ir para o item {num}",
     "news": "NOTÍCIAS",
     "tournament": "TORNEIO",

@@ -92,7 +92,11 @@ export function renderNavVersion(root: ParentNode = document): number {
   const elements = root.querySelectorAll(NAV_VERSION_SELECTOR);
   const label = taggedGameVersion(version);
   elements.forEach((el) => {
-    (el as HTMLElement).style.fontFamily = '"OpenFront", Inter, sans-serif';
+    (el as HTMLElement).style.fontFamily =
+      "ui-monospace, SFMono-Regular, Menlo, monospace";
+    (el as HTMLElement).style.fontSize = "10px";
+    (el as HTMLElement).style.letterSpacing = "0.18em";
+    (el as HTMLElement).style.color = "rgba(201, 168, 106, 0.75)";
     el.textContent = label;
   });
   return elements.length;

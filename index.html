@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <title data-i18n="main.title">OpenFront (ALPHA)</title>
+    <title data-i18n="main.title">Warfront Diplomacy</title>
     <link rel="manifest" href="<%- manifestHref %>" />
     <link rel="icon" type="image/svg+xml" href="<%- faviconHref %>" />
     <!-- iOS takes its home-screen icon from here before the manifest. Without it
@@ -24,7 +24,7 @@
       html.preload {
         visibility: visible !important;
         opacity: 1 !important;
-        background-color: #111827 !important;
+        background-color: #12181a !important;
       }
 
       html.preload body {
@@ -60,18 +60,16 @@
     </style>
 
     <!-- SEO -->
-    <link rel="canonical" href="https://openfront.io/" />
     <meta
       name="description"
-      content="Conquer the world in this multiplayer battle royale! Expand your nation, eliminate opponents, and dominate the map in this fast-paced IO game."
+      content="Warfront Diplomacy: real-time strategy where alliances, declared wars and reputation decide who conquers the map. Official matches are always open, completed by bots."
     />
 
     <!-- Open Graph -->
-    <meta property="og:url" content="https://openfront.io/" />
-    <meta property="og:title" content="OpenFront - Battle Royale" />
+    <meta property="og:title" content="Warfront Diplomacy" />
     <meta
       property="og:description"
-      content="Conquer the world in this multiplayer battle royale! Expand your nation, eliminate opponents, and dominate the map in this fast-paced IO game."
+      content="Warfront Diplomacy: real-time strategy where alliances, declared wars and reputation decide who conquers the map. Official matches are always open, completed by bots."
     />
     <meta property="og:image" content="<%- gameplayScreenshotUrl %>" />
     <meta property="og:type" content="game" />
@@ -81,23 +79,16 @@
       {
         "@context": "https://schema.org",
         "@type": "VideoGame",
-        "name": "OpenFront",
-        "alternateName": "OpenFront.io",
-        "url": "https://openfront.io/",
+        "name": "Warfront Diplomacy",
         "image": "<%- gameplayScreenshotUrl %>",
-        "description": "Conquer the world in this multiplayer battle royale! Expand your nation, eliminate opponents, and dominate the map in this fast-paced IO game.",
+        "description": "Real-time strategy where alliances, declared wars and reputation decide who conquers the map.",
         "applicationCategory": "Game",
         "operatingSystem": "Any",
         "gamePlatform": ["Web Browser", "PC", "Mobile"],
         "genre": ["Strategy", "Multiplayer", "IO Game"],
         "playMode": "MultiPlayer",
         "inLanguage": "en",
-        "isAccessibleForFree": true,
-        "sameAs": [
-          "https://github.com/openfrontio/OpenFrontIO",
-          "https://discord.gg/openfront",
-          "https://www.reddit.com/r/OpenFront/"
-        ]
+        "isAccessibleForFree": true
       }
     </script>
 
@@ -236,7 +227,7 @@
   </head>
 
   <body
-    class="select-none font-sans min-h-screen bg-neutral-800 transition-opacity duration-300 ease-in-out flex flex-row flex-wrap content-start"
+    class="select-none font-sans min-h-screen bg-[#12181a] transition-opacity duration-300 ease-in-out flex flex-row flex-wrap content-start"
   >
     <div id="hex-grid" class="fixed inset-0 -z-50 pointer-events-none">
       <div

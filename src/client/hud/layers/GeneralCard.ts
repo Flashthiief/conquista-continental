@@ -25,6 +25,12 @@ import { GameView, PlayerView } from "../../view";
  * their class once here and one talent per level; nation AIs pick
  * automatically in the engine. Hidden when the general is off
  * (Batalha Rápida), before spawning, or for spectators.
+ *
+ * First-match layout rule: the tutorial panel owns the bottom-left
+ * corner while it is up (its Skip/close must always be reachable), so
+ * this card lifts itself to sit directly above the tutorial instead of
+ * covering it. It also stacks below the bottom HUD (z-150 < z-200) so
+ * even a transient overlap can never swallow a tutorial click.
  */
 @customElement("general-card")
 export class GeneralCard extends LitElement implements Controller {
@@ -32,6 +38,8 @@ export class GeneralCard extends LitElement implements Controller {
   public eventBus: EventBus;
 
   @state() private open = true;
+  /** Bottom offset (px) while lifted above the tutorial; 0 = resting. */
+  @state() private tutorialLiftPx = 0;
   private signature = "";
 
   createRenderRoot() {
@@ -40,8 +48,37 @@ export class GeneralCard extends LitElement implements Controller {
 
   init() {
     this.open = true;
+    this.tutorialLiftPx = 0;
     this.signature = "";
     this.requestUpdate();
+  }
+
+  /**
+   * How far above the viewport bottom this card must sit so it clears
+   * the tutorial panel, or 0 when no tutorial is showing. Pure given
+   * the two measurements, so the first-match path is unit-testable.
+   */
+  static liftAboveTutorial(
+    tutorialTopPx: number | null,
+    viewportHeightPx: number,
+  ): number {
+    if (tutorialTopPx === null) return 0;
+    return Math.max(0, Math.ceil(viewportHeightPx - tutorialTopPx + 12));
+  }
+
+  private measureTutorialLift(): number {
+    const panel = document.querySelector("tutorial-panel");
+    if (
+      panel === null ||
+      panel.classList.contains("hidden") ||
+      panel.getBoundingClientRect().height === 0
+    ) {
+      return 0;
+    }
+    return GeneralCard.liftAboveTutorial(
+      panel.getBoundingClientRect().top,
+      window.innerHeight,
+    );
   }
 
   getTickIntervalMs() {
@@ -50,6 +87,11 @@ export class GeneralCard extends LitElement implements Controller {
 
   tick() {
     if (!this.game) return;
+    const lift = this.measureTutorialLift();
+    if (Math.abs(lift - this.tutorialLiftPx) > 2) {
+      this.tutorialLiftPx = lift;
+      this.signature = "";
+    }
     const sig = this.computeSignature();
     if (sig !== this.signature) {
       this.signature = sig;
@@ -61,6 +103,8 @@ export class GeneralCard extends LitElement implements Controller {
     const me = this.game?.myPlayer() ?? null;
     if (
       me === null ||
+      // The guided onboarding tutorial keeps the screen to its own guide.
+      this.game.config().gameConfig().tutorial === true ||
       !this.game.config().generalEnabled() ||
       this.game.inSpawnPhase() ||
       !me.hasSpawned() ||
@@ -110,7 +154,7 @@ export class GeneralCard extends LitElement implements Controller {
         : shapes[generalClass];
     return html`<svg
       viewBox="0 0 48 48"
-      class="size-11 shrink-0 text-amber-200/90"
+      class="size-11 shrink-0 text-[#d8bd8a]"
       fill="none"
       stroke="currentColor"
       stroke-width="2.4"
@@ -140,7 +184,7 @@ export class GeneralCard extends LitElement implements Controller {
           >
             ${translateText(`general_panel.talent_${talent}`)}${
               rank > 1
-                ? html` <span class="font-bold text-teal-300">${rank}</span>`
+                ? html` <span class="font-bold text-[#a9c6b4]">${rank}</span>`
                 : html``
             }
           </span>`,
@@ -162,7 +206,7 @@ export class GeneralCard extends LitElement implements Controller {
 
   private classPicker() {
     return html`
-      <div class="mt-2 text-[12px] font-semibold text-teal-200">
+      <div class="mt-2 text-[12px] font-semibold text-[#cfe0d4]">
         ${translateText("general_panel.choose_class")}
       </div>
       <div class="mt-1 grid grid-cols-2 gap-1">
@@ -170,7 +214,7 @@ export class GeneralCard extends LitElement implements Controller {
           (cls) =>
             html`<button
               data-general-class=${cls}
-              class="rounded-md border border-teal-400/40 px-2 py-1.5 text-left transition hover:bg-teal-500/20"
+              class="rounded-md border border-[#8fb3a4]/45 px-2 py-1.5 text-left transition hover:bg-[#8fb3a4]/15"
               @click=${() =>
                 this.eventBus.emit(new SendChooseGeneralClassIntentEvent(cls))}
             >
@@ -188,7 +232,7 @@ export class GeneralCard extends LitElement implements Controller {
 
   private talentPicker(g: GeneralView) {
     return html`
-      <div class="mt-2 text-[12px] font-semibold text-teal-200">
+      <div class="mt-2 text-[12px] font-semibold text-[#cfe0d4]">
         ${translateText("general_panel.choose_talent")}
         ${
           g.pendingTalentChoices > 1
@@ -205,7 +249,7 @@ export class GeneralCard extends LitElement implements Controller {
           const branch = GENERAL_TALENT_DEFS[talent].branch;
           return html`<button
             data-general-talent=${talent}
-            class="flex items-center gap-2 rounded-md border border-teal-400/40 px-2 py-1.5 text-left transition hover:bg-teal-500/20"
+            class="flex items-center gap-2 rounded-md border border-[#8fb3a4]/45 px-2 py-1.5 text-left transition hover:bg-[#8fb3a4]/15"
             @click=${() =>
               this.eventBus.emit(
                 new SendChooseGeneralTalentIntentEvent(talent),
@@ -249,9 +293,15 @@ export class GeneralCard extends LitElement implements Controller {
     return html`
       <div
         data-general-card
-        class="pointer-events-auto fixed bottom-3 left-3 z-[1000] w-[290px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border ${
-          needsChoice ? "border-teal-400/50" : "border-white/10"
-        } bg-[#0b1622]/90 text-white shadow-2xl backdrop-blur-md"
+        data-tutorial-lift=${this.tutorialLiftPx}
+        style="bottom: ${
+          this.tutorialLiftPx > 0 ? `${this.tutorialLiftPx}px` : "0.75rem"
+        }; max-height: calc(100dvh - ${
+          this.tutorialLiftPx > 0 ? `${this.tutorialLiftPx}px` : "0.75rem"
+        } - 0.75rem)"
+        class="pointer-events-auto fixed left-3 z-[150] w-[290px] max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-md border ${
+          needsChoice ? "border-[#c9a86a]/55" : "border-white/10"
+        } bg-[#171f21]/92 text-white shadow-2xl backdrop-blur-md"
       >
         <div class="flex items-center gap-2.5 px-3 py-2">
           ${this.insignia(g.generalClass)}
@@ -260,7 +310,7 @@ export class GeneralCard extends LitElement implements Controller {
               <span class="truncate text-[15px] font-bold tracking-wide">
                 ${classLabel}
               </span>
-              <span class="shrink-0 text-[12px] font-semibold text-teal-300">
+              <span class="shrink-0 text-[12px] font-semibold text-[#a9c6b4]">
                 ${translateText("general_panel.level", { level: g.level })}
               </span>
             </div>
@@ -281,7 +331,7 @@ export class GeneralCard extends LitElement implements Controller {
               aria-valuemax="100"
             >
               <div
-                class="h-full rounded-full bg-teal-400 transition-[width] duration-300"
+                class="h-full rounded-full bg-[#c9a86a] transition-[width] duration-300"
                 style="width: ${xpPct}%"
               ></div>
             </div>
@@ -299,7 +349,7 @@ export class GeneralCard extends LitElement implements Controller {
           ${
             needsChoice && !this.open
               ? html`<span
-                  class="grid size-5 shrink-0 place-items-center rounded-full bg-teal-400 text-[11px] font-bold text-[#06231f]"
+                  class="grid size-5 shrink-0 place-items-center rounded-full bg-[#c9a86a] text-[11px] font-bold text-[#1d1a12]"
                   >!</span
                 >`
               : html``

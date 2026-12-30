@@ -841,3 +841,23 @@ describe("strong diplomacy: bot proposes peace when losing", () => {
     );
   });
 });
+
+describe("diplomacy list cache (29/12 noite perf)", () => {
+  beforeEach(async () => {
+    await setupDiplomacy();
+  });
+
+  test("war declared after warsOf in the same tick is not served stale", () => {
+    // Prime the per-tick index before the declaration.
+    expect(game.warsOf(attacker)).toEqual([]);
+    expect(game.treatiesOf(attacker)).toEqual([]);
+    expect(game.declareWar(attacker, defender)).toBe(true);
+    // Same tick, no executeTicks: the version bump must rebuild.
+    expect(game.warsOf(attacker).map((w) => w.other)).toEqual([defender]);
+    expect(game.warsOf(defender).map((w) => w.other)).toEqual([attacker]);
+    // Peace in the same tick also reflects immediately.
+    expect(game.proposePeace(attacker, defender)).toBe(true);
+    expect(game.acceptPeace(defender, attacker)).toBe(true);
+    expect(game.warsOf(attacker)).toEqual([]);
+  });
+});

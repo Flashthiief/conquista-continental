@@ -38,6 +38,7 @@ import {
   attackOrderStatus,
   buildPlaneButtonState,
   destroyerNukeButtonState,
+  directSpecialTargetRadius,
   destroyerNukeTargetCheck,
   findSpecialTarget,
   isLandAircraft,
@@ -252,14 +253,23 @@ export class WarshipSelectionController implements Controller {
   private findEnemyTargetNearCell(clickRef: TileRef): UnitView | null {
     const myPlayer = this.game.myPlayer();
     if (!myPlayer) return null;
-    // Screen-px slack like selection (29/12n): zoomed out, a click
-    // on the enemy sprite is many tiles from its tile.
+    // Armed Atacar: full screen-px slack (29/12n) — the player
+    // explicitly wants a target. Direct flow (no mode): the same
+    // click is also the move order, so keep the slack tight and
+    // never let an enemy structure hijack a click on water into
+    // an attack order (29/12 noite: move clicks near an enemy
+    // coast silently became attacks on a city/port up to 100
+    // tiles away at minimum zoom, and the ship "não respondia").
+    const armed = this.commandMode === "attack";
     return findSpecialTarget(
       this.game,
       myPlayer,
       clickRef,
       this.selectedUnit?.type(),
-      specialTargetRadius(this.transformHandler.scale),
+      armed
+        ? specialTargetRadius(this.transformHandler.scale)
+        : directSpecialTargetRadius(this.transformHandler.scale),
+      { excludeStructures: !armed && this.game.isWater(clickRef) },
     );
   }
 
